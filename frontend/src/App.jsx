@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink, LogOut } from 'lucide-react';
+import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink, LogOut, LayoutDashboard } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
 const AGENT_COLORS = {
@@ -21,7 +21,7 @@ const renderMarkdown = (text) => {
   }).join('');
 };
 
-export default function App({ session }) {
+export default function App({ session, onNavigate }) {
   // --- State Management ---
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeTab, setActiveTab] = useState('grants');
@@ -166,6 +166,13 @@ export default function App({ session }) {
             </div>
           </div>
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => onNavigate('dashboard')}
+              className="flex items-center gap-1.5 text-xs font-medium text-zinc-600 hover:text-blue-600 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-full transition-colors"
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+              My Grants
+            </button>
             <div className="flex items-center gap-2 text-xs font-medium text-zinc-500 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-full">
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               {session?.user?.email ?? 'System Online'}
