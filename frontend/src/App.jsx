@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink } from 'lucide-react';
+import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink, LogOut } from 'lucide-react';
+import { supabase } from './supabaseClient';
 
 const AGENT_COLORS = {
   'Profile Parser':    'text-violet-400',
@@ -10,7 +11,7 @@ const AGENT_COLORS = {
 };
 
 const renderMarkdown = (text) => {
-  return text.split('\n').map((line, i) => {
+  return text.split('\n').map((line) => {
     if (line.startsWith('## ')) return `<h2 class="text-base font-bold text-zinc-900 mt-5 mb-1.5">${line.slice(3)}</h2>`;
     if (line.startsWith('# '))  return `<h1 class="text-lg font-bold text-zinc-900 mt-6 mb-2">${line.slice(2)}</h1>`;
     if (line.trim() === '---')  return `<hr class="border-zinc-100 my-5"/>`;
@@ -20,7 +21,7 @@ const renderMarkdown = (text) => {
   }).join('');
 };
 
-export default function App() {
+export default function App({ session }) {
   // --- State Management ---
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeTab, setActiveTab] = useState('grants');
@@ -164,9 +165,19 @@ export default function App() {
               <p className="text-[11px] text-zinc-400 mt-0.5">Grant ops for local businesses</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs font-medium text-zinc-500 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-full">
-            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            System Online
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 text-xs font-medium text-zinc-500 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-full">
+              <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              {session?.user?.email ?? 'System Online'}
+            </div>
+            <button
+              onClick={() => supabase.auth.signOut()}
+              title="Sign out"
+              className="flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-red-500 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-full transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign out
+            </button>
           </div>
         </div>
       </header>
