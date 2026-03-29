@@ -28,7 +28,7 @@ job_results: dict[str, dict] = {}
 def create_job() -> str:
     job_id = str(uuid.uuid4())
     job_store[job_id] = asyncio.Queue()
-    job_results[job_id] = {"profile_dict": None, "grants_dicts": None, "doc_checklist": None}
+    job_results[job_id] = {"profile_dict": None, "grants_dicts": None, "doc_checklist": None, "user_id": None}
     return job_id
 
 
@@ -206,22 +206,25 @@ async def _save_results(user_id: str, readiness_results, grants, draft: str) -> 
 
 
 async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
+    """
+    Phase 1: Profile Parser → Document Advisor → PAUSE.
+    The pipeline stops after building the document checklist so the user can
+    confirm which documents they have. Phase 2 (grant search + eligibility +
+    writer) starts when the user clicks Continue, calling /api/jobs/{job_id}/reassess.
+    """
     loop = asyncio.get_running_loop()
     sync_emit = _make_sync_emit(job_id, loop)
+    job_results[job_id]["user_id"] = user_id
 
     async def emit(event: SSEEvent):
         await _emit(job_id, event)
 
     try:
         # Agent 1 — parse user text into structured profile
-        # Wrapped in to_thread because parse_profile is synchronous + makes blocking network calls
         profile_dict = await asyncio.to_thread(parse_profile, user_text, sync_emit)
-        profile = UserProfile(**_normalize_profile(profile_dict))
         job_results[job_id]["profile_dict"] = profile_dict
 
-        # Document Advisor — generate tailored grant document checklist from the profile
-        # Runs after Agent 1 so it has a validated profile; result is emitted to frontend
-        # and does not block Agent 2 (pipeline continues regardless of checklist content)
+        # Document Advisor — build personalised checklist from the profile
         try:
             doc_checklist = await asyncio.to_thread(build_doc_checklist, profile_dict, sync_emit)
             job_results[job_id]["doc_checklist"] = doc_checklist
@@ -237,44 +240,14 @@ async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
                 status="error",
                 message=f"Could not generate document checklist: {e}",
             ))
-            doc_checklist = None
+            job_results[job_id]["doc_checklist"] = None
 
-        # Agent 2 — find matching grants
-        # Wrapped in to_thread for the same reason
-        grants_dicts = await asyncio.to_thread(find_grants, profile_dict, sync_emit)
-        grants = [GrantObject(**_normalize_grant(g)) for g in grants_dicts]
-        job_results[job_id]["grants_dicts"] = grants_dicts
-
-        if not grants:
-            await emit(SSEEvent(
-                agent="Grant Finder",
-                status="error",
-                message="No matching grants found for your profile.",
-            ))
-            return
-
-        # Agent 3 — check readiness and eligibility for all matched grants
-        # Pass doc_checklist so it can cross-reference required documents;
-        # confirmed_docs is None on first run (user hasn't checked off anything yet)
-        readiness_results = await agent3_readiness.run(
-            profile, grants, emit, doc_checklist=doc_checklist, confirmed_docs=None
-        )
-
-        if not readiness_results:
-            await emit(SSEEvent(
-                agent="Readiness Checker",
-                status="error",
-                message="Could not determine eligibility for any grants.",
-            ))
-            return
-
-        # Agent 4 — draft application for the top grant
-        top_grant = grants[0]
-        top_readiness = readiness_results[0]
-        draft = await agent4_writer.run(profile, top_grant, top_readiness, emit)
-
-        # Save all results to Supabase — does not affect the pipeline or SSE stream
-        await _save_results(user_id, readiness_results, grants, draft)
+        # Pause — user confirms documents before we search for grants
+        await emit(SSEEvent(
+            agent="pipeline",
+            status="paused",
+            message="Profile parsed! Check off the documents you have, then click Continue to search for grants and check eligibility.",
+        ))
 
     except Exception as e:
         agent_name = _infer_agent_from_error(e)
@@ -315,33 +288,53 @@ async def stream_events(job_id: str):
 
 async def run_reassessment(reassess_id: str, original_job_id: str, confirmed_docs: list[str]) -> None:
     """
-    Re-runs Agent 3 only, using the stored profile/grants/checklist from a completed pipeline job
-    and the user's freshly confirmed document list. Streams results via the reassess_id queue.
+    Phase 2: Grant Finder → Readiness Checker → Grant Writer.
+    Uses the stored profile and checklist from Phase 1, plus the user's confirmed
+    documents. Runs the full remaining pipeline and streams results via reassess_id.
     """
+    loop = asyncio.get_running_loop()
+    sync_emit = _make_sync_emit(reassess_id, loop)
+
     async def emit(event: SSEEvent):
         await _emit(reassess_id, event)
 
     results = job_results.get(original_job_id)
-    if not results or not results.get("profile_dict") or not results.get("grants_dicts"):
+    if not results or not results.get("profile_dict"):
         await emit(SSEEvent(
-            agent="Readiness Checker",
+            agent="Grant Finder",
             status="error",
             message="Original pipeline results not found. Please re-run the full pipeline.",
         ))
         await job_store[reassess_id].put(None)
         return
 
-    profile = UserProfile(**_normalize_profile(results["profile_dict"]))
-    grants = [GrantObject(**_normalize_grant(g)) for g in results["grants_dicts"]]
+    profile_dict = results["profile_dict"]
+    profile = UserProfile(**_normalize_profile(profile_dict))
     doc_checklist = results.get("doc_checklist")
-
-    await emit(SSEEvent(
-        agent="Readiness Checker",
-        status="thinking",
-        message=f"Re-assessing eligibility with {len(confirmed_docs)} confirmed document(s)...",
-    ))
+    user_id = results.get("user_id", "")
 
     try:
+        # Agent 2 — find matching grants (now that we know what docs the user has)
+        grants_dicts = await asyncio.to_thread(find_grants, profile_dict, sync_emit)
+        grants = [GrantObject(**_normalize_grant(g)) for g in grants_dicts]
+
+        if not grants:
+            await emit(SSEEvent(
+                agent="Grant Finder",
+                status="error",
+                message="No matching grants found for your profile.",
+            ))
+            return
+
+        # Emit grants to frontend so the Matched Grants tab populates
+        await emit(SSEEvent(
+            agent="Grant Finder",
+            status="done",
+            message=f"Found {len(grants)} matching grant(s)",
+            result=[g.model_dump() for g in grants],
+        ))
+
+        # Agent 3 — eligibility check with user's confirmed documents
         readiness_results = await agent3_readiness.run(
             profile, grants, emit, doc_checklist=doc_checklist, confirmed_docs=confirmed_docs
         )
@@ -352,9 +345,20 @@ async def run_reassessment(reassess_id: str, original_job_id: str, confirmed_doc
                 status="error",
                 message="Could not determine eligibility for any grants.",
             ))
+            return
+
+        # Agent 4 — draft application for the top grant
+        top_grant = grants[0]
+        top_readiness = readiness_results[0]
+        draft = await agent4_writer.run(profile, top_grant, top_readiness, emit)
+
+        # Save to Supabase
+        if user_id:
+            await _save_results(user_id, readiness_results, grants, draft)
+
     except Exception as e:
         await emit(SSEEvent(
-            agent="Readiness Checker",
+            agent="pipeline",
             status="error",
             message=str(e),
         ))

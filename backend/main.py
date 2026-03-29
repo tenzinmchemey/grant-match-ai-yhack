@@ -71,8 +71,8 @@ async def reassess_pipeline(job_id: str, request: ReassessRequest, background_ta
     """
     if job_id not in orchestrator.job_results:
         raise HTTPException(status_code=404, detail="Job not found")
-    if not orchestrator.job_results[job_id].get("grants_dicts"):
-        raise HTTPException(status_code=409, detail="Pipeline has not completed yet")
+    if not orchestrator.job_results[job_id].get("profile_dict"):
+        raise HTTPException(status_code=409, detail="Phase 1 has not completed yet")
 
     reassess_id = orchestrator.create_reassess_job()
     background_tasks.add_task(
