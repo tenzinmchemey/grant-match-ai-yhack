@@ -5,13 +5,16 @@ Owner: Tenzin
 Input:  UserProfile + GrantObject + ReadinessResult (from Agent 3)
 Output: str (full markdown draft)
 
-Uses Gemini 2.5 Flash — one call per section so frontend can stream sections appearing live.
+Uses Gemini 2.5 Flash — all sections are written in parallel (asyncio.gather) so
+the total draft time equals the slowest single section, not the sum of all sections.
+Each section is emitted to the frontend as it completes so they appear live.
 Tone switches based on grant.grant_type.
 
 Scraping: Before writing, Agent 4 tries to fetch grant.url and extract actual application
 questions from the page. If none are found (typical), it falls back to a set of generic
 questions that grant programs commonly ask.
 """
+import asyncio
 import re
 import httpx
 from typing import Callable
@@ -221,27 +224,30 @@ async def run(profile: UserProfile, grant: GrantObject, readiness: ReadinessResu
             message="No grant URL available — using standard application questions.",
         ))
 
-    # --- Step 2: write each section using the questions as context ---
-    sections_markdown: list[str] = []
+    # --- Step 2: write all sections in parallel, emit each as it completes ---
+    # All 5 Gemini calls are in-flight simultaneously. Total time ≈ slowest section,
+    # not the sum. asyncio.gather preserves order in the returned list while each
+    # coroutine independently emits its section event when its response arrives.
 
-    for section in SECTIONS:
+    async def _write_section(section: str) -> str:
         await emit(SSEEvent(
             agent="Grant Writer",
             status="thinking",
             message=f"Writing {section}...",
         ))
-
         prompt = _section_prompt(section, profile, grant, readiness, application_questions)
         content = await call_gemini(prompt)
-
-        sections_markdown.append(content)
-
         await emit(SSEEvent(
             agent="Grant Writer",
             status="section",
             section=section,
             content=content,
         ))
+        return content
+
+    sections_markdown: list[str] = await asyncio.gather(
+        *[_write_section(section) for section in SECTIONS]
+    )
 
     full_draft = "\n\n---\n\n".join(sections_markdown)
 

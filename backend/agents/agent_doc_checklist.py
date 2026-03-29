@@ -1,10 +1,9 @@
 """
 Agent: Document Checklist Generator
-Runs after Agent 1 (Profile Parser).
+Runs after Agent 1 (Profile Parser), concurrently with Agent 2.
 
-Given a structured profile, asks Gemini to generate a tailored document
-checklist for grant applications — ranked into required vs. suggested tiers.
-The checklist adapts to org type, industry, stage, and location.
+Uses Gemini 2.5 Flash with response_schema (constrained decoding) to guarantee
+a well-structured checklist without brittle JSON parsing.
 """
 
 import json
@@ -12,11 +11,30 @@ import os
 from typing import Callable
 
 from google import genai
+from google.genai import types
+from pydantic import BaseModel as _Base, Field as _Field
+from tenacity import retry, stop_after_attempt, wait_exponential
 from dotenv import load_dotenv
 
 load_dotenv()
 
 AGENT_NAME = "Document Advisor"
+
+# ---------------------------------------------------------------------------
+# Response schema — enforced at the Gemini API level via constrained decoding
+# ---------------------------------------------------------------------------
+
+class _DocItem(_Base):
+    name: str
+    description: str
+    reason: str
+    rank: int
+
+class _ChecklistSchema(_Base):
+    org_summary: str
+    required_documents: list[_DocItem] = _Field(default_factory=list)
+    suggested_documents: list[_DocItem] = _Field(default_factory=list)
+
 
 SYSTEM_PROMPT = """\
 You are a grant application advisor. Given a nonprofit or startup organization's profile,
@@ -25,39 +43,14 @@ generate a tailored checklist of documents they should prepare before applying f
 The checklist must reflect the specific org type, industry, stage, and location —
 a solar energy startup needs different docs than a food-security nonprofit.
 
-Return ONLY a valid JSON object with exactly these fields:
-
-{
-  "org_summary": string (1 sentence describing what type of org this is),
-  "required_documents": [
-    {
-      "name": string,
-      "description": string (what this document is, 1 sentence),
-      "reason": string (why grant reviewers require it, 1 sentence),
-      "rank": number (1 = most critical, ascending)
-    }
-  ],
-  "suggested_documents": [
-    {
-      "name": string,
-      "description": string,
-      "reason": string (which grant types or funders typically ask for this),
-      "rank": number (1 = most commonly requested, ascending)
-    }
-  ]
-}
-
 Rules:
 - required_documents: documents that virtually all grant funders will ask for given this org type.
-  Include items like tax filings, IRS determination letters, financial statements, EIN documentation —
-  calibrated to the org type and stage. A pre-launch org won't have audited financials yet; say so.
-- suggested_documents: documents that some funders require but are not universal —
-  things like board lists, logic models, letters of support, industry-specific permits or licenses.
+  Calibrated to stage: a pre-launch org won't have audited financials yet; say so.
+- suggested_documents: documents that some funders require but are not universal.
 - Be specific to the industry. A pharmaceutical org needs FDA-related docs. A solar company needs
-  interconnection agreements and permits. A food nonprofit needs health permits if distributing food.
+  interconnection agreements. A food nonprofit needs health permits if distributing food.
 - Do not list generic filler documents. Every item must be relevant to this specific org.
 - Rank 1 within each tier is the single most important document.
-- Return ONLY the JSON. No markdown, no prose, no code fences.
 """
 
 
@@ -83,6 +76,25 @@ def _build_prompt(profile: dict) -> str:
 Generate the document checklist for this organization."""
 
 
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=10), reraise=True)
+def _call_gemini(prompt: str) -> str:
+    """
+    Call Gemini with response_schema enforcement.
+    Retries up to 3× on transient errors.
+    """
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+            response_schema=_ChecklistSchema,
+        ),
+    )
+    return response.text.strip()
+
+
 def _parse_response(raw: str) -> dict:
     text = raw.strip()
     if text.startswith("```"):
@@ -104,28 +116,17 @@ def build_doc_checklist(profile: dict, emit: Callable) -> dict:
         Checklist dict with 'required_documents' and 'suggested_documents' arrays.
 
     Raises:
-        RuntimeError: if Gemini call or JSON parse fails.
+        RuntimeError: if Gemini call or JSON parse fails after all retries.
     """
     emit(AGENT_NAME, "thinking", "Analyzing org profile to build document checklist...")
 
     org_type = profile.get("org_type") or "organization"
     tags = profile.get("industry_tags") or []
     industry_hint = f" ({tags[0]})" if tags else ""
-    emit(
-        AGENT_NAME,
-        "thinking",
-        f"Generating checklist for {org_type}{industry_hint}...",
-    )
-
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    emit(AGENT_NAME, "thinking", f"Generating checklist for {org_type}{industry_hint}...")
 
     try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=_build_prompt(profile),
-            config={"system_instruction": SYSTEM_PROMPT},
-        )
-        raw = response.text.strip()
+        raw = _call_gemini(_build_prompt(profile))
     except Exception as e:
         emit(AGENT_NAME, "error", f"Gemini API error: {e}")
         raise RuntimeError(f"Document checklist generation failed: {e}") from e
@@ -139,11 +140,7 @@ def build_doc_checklist(profile: dict, emit: Callable) -> dict:
     req_count = len(checklist.get("required_documents") or [])
     sug_count = len(checklist.get("suggested_documents") or [])
 
-    emit(
-        AGENT_NAME,
-        "thinking",
-        f"Found {req_count} required documents, {sug_count} suggested documents \u2713",
-    )
+    emit(AGENT_NAME, "thinking", f"Found {req_count} required documents, {sug_count} suggested \u2713")
     emit(AGENT_NAME, "done", f"Document checklist ready ({req_count} required, {sug_count} suggested) \u2713")
 
     return checklist

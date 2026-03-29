@@ -7,11 +7,13 @@ Uses Google Gemini (google-genai SDK).
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from typing import Callable
 
 from google import genai
 from google.genai import types
+from tenacity import retry, stop_after_attempt, wait_exponential
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -117,33 +119,89 @@ def _build_search_queries(profile: dict) -> list[str]:
     return [q for q in queries if q.strip()]
 
 
-def _run_gemini_searches(queries: list[str], emit: Callable) -> str:
-    """
-    Run Gemini with Google Search grounding to find grants.
-    Returns combined text from all search queries.
-    """
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=10), reraise=True)
+def _gemini_search(query: str) -> str:
+    """Single Gemini + Google Search grounding call. Retries on transient errors."""
     client = _get_client()
-    combined_results: list[str] = []
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=(
+            f"Find real grant programs matching this search: {query}. "
+            "List each grant with name, organization, funding amount, deadline, eligibility, and URL."
+        ),
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+            system_instruction=EXTRACTION_SYSTEM_PROMPT,
+        ),
+    )
+    return response.text
 
-    for i, query in enumerate(queries, start=1):
-        emit(AGENT_NAME, "thinking", f"Searching ({i}/{len(queries)}): {query}")
+
+def _search_one(query: str, index: int, total: int, emit: Callable) -> tuple[int, str | None]:
+    """Run a single Gemini search query in its own thread. Returns (index, text_or_None)."""
+    emit(AGENT_NAME, "thinking", f"Searching ({index + 1}/{total}): {query}")
+    try:
+        return index, _gemini_search(query)
+    except Exception as e:
+        emit(AGENT_NAME, "error", f"Search failed for query '{query}': {e}")
+        return index, None
+
+
+def _run_gemini_searches(queries: list[str], emit: Callable) -> list[str]:
+    """
+    Run all search queries in parallel using a thread pool.
+    Returns a list of raw result texts in query order (None entries dropped).
+    All 3 queries fire simultaneously instead of sequentially.
+    """
+    results: list[str | None] = [None] * len(queries)
+    with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+        futures = {
+            pool.submit(_search_one, q, i, len(queries), emit): i
+            for i, q in enumerate(queries)
+        }
+        for future in as_completed(futures):
+            idx, text = future.result()
+            if text:
+                results[idx] = text
+    return [r for r in results if r is not None]
+
+
+def _merge_search_results(texts: list[str], emit: Callable) -> list[dict] | None:
+    """
+    Try to parse each search result directly as a JSON array and merge/deduplicate.
+    If all results parse cleanly this skips a full Gemini extraction round-trip.
+    Returns None if any result fails to parse — caller falls back to Gemini extraction.
+    """
+    all_grants: list[dict] = []
+    seen_names: set[str] = set()
+    for text in texts:
         try:
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=(
-                    f"Find real grant programs matching this search: {query}. "
-                    "List each grant with name, organization, funding amount, deadline, eligibility, and URL."
-                ),
-                config=types.GenerateContentConfig(
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                    system_instruction=EXTRACTION_SYSTEM_PROMPT,
-                ),
-            )
-            combined_results.append(response.text)
-        except Exception as e:
-            emit(AGENT_NAME, "error", f"Search failed for query '{query}': {e}")
+            grants = _parse_json_array(text)
+            if not isinstance(grants, list):
+                return None
+            for g in grants:
+                name = (g.get("name") or "").lower().strip()
+                if name and name not in seen_names:
+                    seen_names.add(name)
+                    all_grants.append(g)
+        except (json.JSONDecodeError, Exception):
+            return None
+    return all_grants
 
-    return "\n\n---\n\n".join(combined_results)
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=10), reraise=True)
+def _gemini_extract(search_text: str) -> str:
+    """Gemini call to consolidate raw search results into structured JSON. Retries on errors."""
+    client = _get_client()
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=search_text,
+        config=types.GenerateContentConfig(
+            system_instruction=EXTRACTION_SYSTEM_PROMPT,
+            response_mime_type="application/json",
+        ),
+    )
+    return response.text.strip()
 
 
 def _extract_grants_from_text(search_text: str, emit: Callable) -> list[dict]:
@@ -152,18 +210,26 @@ def _extract_grants_from_text(search_text: str, emit: Callable) -> list[dict]:
         return []
 
     emit(AGENT_NAME, "thinking", "Extracting structured grant data from search results...")
-    client = _get_client()
-
     try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=search_text,
-            config={"system_instruction": EXTRACTION_SYSTEM_PROMPT},
-        )
-        return _parse_json_array(response.text.strip())
+        return _parse_json_array(_gemini_extract(search_text))
     except (Exception, json.JSONDecodeError) as e:
         emit(AGENT_NAME, "error", f"Failed to extract grants from search text: {e}")
         return []
+
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=10), reraise=True)
+def _gemini_score(payload_json: str) -> str:
+    """Gemini call to score and rank grants. Retries on errors."""
+    client = _get_client()
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=payload_json,
+        config=types.GenerateContentConfig(
+            system_instruction=SCORING_SYSTEM_PROMPT,
+            response_mime_type="application/json",
+        ),
+    )
+    return response.text.strip()
 
 
 def _score_grants(profile: dict, grants: list[dict], emit: Callable) -> list[dict]:
@@ -173,14 +239,8 @@ def _score_grants(profile: dict, grants: list[dict], emit: Callable) -> list[dic
     today = date.today().isoformat()
     payload = {"today": today, "profile": profile, "grants": grants}
 
-    client = _get_client()
     try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=json.dumps(payload),
-            config={"system_instruction": SCORING_SYSTEM_PROMPT},
-        )
-        scored = _parse_json_array(response.text.strip())
+        scored = _parse_json_array(_gemini_score(json.dumps(payload)))
     except (Exception, json.JSONDecodeError) as e:
         emit(AGENT_NAME, "error", f"Failed to score grants: {e}")
         return []
@@ -229,11 +289,18 @@ def find_grants(profile: dict, emit: Callable) -> list[dict]:
     live_grants: list[dict] = []
     used_fallback = False
 
-    # --- Live search via Gemini + Google Search grounding ---
+    # --- Live search via Gemini + Google Search grounding (queries run in parallel) ---
     try:
-        search_text = _run_gemini_searches(queries, emit)
+        search_results = _run_gemini_searches(queries, emit)
         emit(AGENT_NAME, "thinking", "Processing search results...")
-        live_grants = _extract_grants_from_text(search_text, emit)
+
+        # Fast path: try to parse each result directly as JSON and merge — skips one Gemini call
+        live_grants = _merge_search_results(search_results, emit)
+        if live_grants is None:
+            emit(AGENT_NAME, "thinking", "Consolidating results with Gemini...")
+            combined = "\n\n---\n\n".join(search_results)
+            live_grants = _extract_grants_from_text(combined, emit) or []
+
         emit(AGENT_NAME, "thinking", f"Extracted {len(live_grants)} distinct grants from live search.")
     except Exception as e:
         emit(AGENT_NAME, "error", f"Live search pipeline failed: {e}. Switching to fallback.")

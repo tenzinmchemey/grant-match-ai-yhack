@@ -9,6 +9,7 @@ Job lifecycle:
 """
 import asyncio
 import json
+import time
 import uuid
 from models import SSEEvent, UserProfile, GrantObject
 from agents.agent1_parser import parse_profile
@@ -212,36 +213,56 @@ async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
     async def emit(event: SSEEvent):
         await _emit(job_id, event)
 
+    pipeline_start = time.monotonic()
+
     try:
         # Agent 1 — parse user text into structured profile
         # Wrapped in to_thread because parse_profile is synchronous + makes blocking network calls
+        t0 = time.monotonic()
         profile_dict = await asyncio.to_thread(parse_profile, user_text, sync_emit)
         profile = UserProfile(**_normalize_profile(profile_dict))
         job_results[job_id]["profile_dict"] = profile_dict
+        await emit(SSEEvent(
+            agent="pipeline",
+            status="thinking",
+            message=f"Profile parsed in {time.monotonic() - t0:.1f}s",
+        ))
 
-        # Document Advisor — generate tailored grant document checklist from the profile
-        # Runs after Agent 1 so it has a validated profile; result is emitted to frontend
-        # and does not block Agent 2 (pipeline continues regardless of checklist content)
-        try:
-            doc_checklist = await asyncio.to_thread(build_doc_checklist, profile_dict, sync_emit)
-            job_results[job_id]["doc_checklist"] = doc_checklist
-            await emit(SSEEvent(
-                agent="Document Advisor",
-                status="done",
-                message="Document checklist ready",
-                result=doc_checklist,
-            ))
-        except Exception as e:
-            await emit(SSEEvent(
-                agent="Document Advisor",
-                status="error",
-                message=f"Could not generate document checklist: {e}",
-            ))
-            doc_checklist = None
+        # Document Advisor + Agent 2 — run concurrently since both only need the profile.
+        # Doc Advisor is non-blocking (failure doesn't stop the pipeline).
+        # sync_emit is thread-safe (uses run_coroutine_threadsafe) so both can share it.
+        async def _run_doc_advisor():
+            try:
+                checklist = await asyncio.to_thread(build_doc_checklist, profile_dict, sync_emit)
+                job_results[job_id]["doc_checklist"] = checklist
+                await emit(SSEEvent(
+                    agent="Document Advisor",
+                    status="done",
+                    message="Document checklist ready",
+                    result=checklist,
+                ))
+                return checklist
+            except Exception as e:
+                await emit(SSEEvent(
+                    agent="Document Advisor",
+                    status="error",
+                    message=f"Could not generate document checklist: {e}",
+                ))
+                return None
 
-        # Agent 2 — find matching grants
-        # Wrapped in to_thread for the same reason
-        grants_dicts = await asyncio.to_thread(find_grants, profile_dict, sync_emit)
+        async def _run_grant_finder():
+            return await asyncio.to_thread(find_grants, profile_dict, sync_emit)
+
+        t1 = time.monotonic()
+        doc_checklist, grants_dicts = await asyncio.gather(
+            _run_doc_advisor(),
+            _run_grant_finder(),
+        )
+        await emit(SSEEvent(
+            agent="pipeline",
+            status="thinking",
+            message=f"Doc Advisor + Grant Finder completed in {time.monotonic() - t1:.1f}s (parallel)",
+        ))
         grants = [GrantObject(**_normalize_grant(g)) for g in grants_dicts]
         job_results[job_id]["grants_dicts"] = grants_dicts
 
@@ -253,12 +274,16 @@ async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
             ))
             return
 
-        # Agent 3 — check readiness and eligibility for all matched grants
-        # Pass doc_checklist so it can cross-reference required documents;
-        # confirmed_docs is None on first run (user hasn't checked off anything yet)
+        # Agent 3 — check readiness and eligibility for all matched grants (parallel K2 calls)
+        t2 = time.monotonic()
         readiness_results = await agent3_readiness.run(
             profile, grants, emit, doc_checklist=doc_checklist, confirmed_docs=None
         )
+        await emit(SSEEvent(
+            agent="pipeline",
+            status="thinking",
+            message=f"Eligibility checked for {len(grants)} grants in {time.monotonic() - t2:.1f}s (parallel)",
+        ))
 
         if not readiness_results:
             await emit(SSEEvent(
@@ -268,10 +293,23 @@ async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
             ))
             return
 
-        # Agent 4 — draft application for the top grant
+        # Agent 4 — draft application for the top grant (sections written in parallel)
+        t3 = time.monotonic()
         top_grant = grants[0]
         top_readiness = readiness_results[0]
         draft = await agent4_writer.run(profile, top_grant, top_readiness, emit)
+        await emit(SSEEvent(
+            agent="pipeline",
+            status="thinking",
+            message=f"Draft written in {time.monotonic() - t3:.1f}s (5 sections parallel)",
+        ))
+
+        total_elapsed = time.monotonic() - pipeline_start
+        await emit(SSEEvent(
+            agent="pipeline",
+            status="thinking",
+            message=f"Pipeline complete — total time {total_elapsed:.1f}s",
+        ))
 
         # Save all results to Supabase — does not affect the pipeline or SSE stream
         await _save_results(user_id, readiness_results, grants, draft)

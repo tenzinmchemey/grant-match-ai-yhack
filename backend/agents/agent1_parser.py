@@ -1,7 +1,10 @@
 """
 Agent 1 — Profile Parser
 Converts freeform user text into a validated structured profile dict.
-Uses Google Gemini (google-genai SDK) for LLM extraction.
+
+Uses Gemini 2.5 Flash with response_schema (constrained decoding) — Gemini is
+forced at the API level to return JSON that matches the schema, eliminating
+parse failures from prose contamination or malformed output.
 """
 
 import json
@@ -9,57 +12,76 @@ import os
 from typing import Callable
 
 from google import genai
+from google.genai import types
+from pydantic import BaseModel as _Base, Field as _Field
+from tenacity import retry, stop_after_attempt, wait_exponential
 from dotenv import load_dotenv
 
 load_dotenv()
 
 AGENT_NAME = "Profile Parser"
 
+# ---------------------------------------------------------------------------
+# Response schema — passed to Gemini for constrained decoding.
+# Gemini guarantees the output matches this structure at the model level.
+# ---------------------------------------------------------------------------
+
+class _Location(_Base):
+    city: str | None = None
+    state: str | None = None
+    country: str = "US"
+
+class _ProfileSchema(_Base):
+    project_name: str | None = None
+    org_type: str | None = None
+    org_stage: str | None = None
+    location: _Location = _Field(default_factory=_Location)
+    mission: str | None = None
+    industry_tags: list[str] = _Field(default_factory=list)
+    funding_goal: float | None = None
+    funding_purpose: str | None = None
+    demographics_served: list[str] = _Field(default_factory=list)
+    certifications: list[str] = _Field(default_factory=list)
+    org_founding_date: str | None = None
+    team_size: int | None = None
+    missing_flags: list[str] = _Field(default_factory=list)
+
+
 SYSTEM_PROMPT = """\
 You are a structured data extractor. Given a freeform description of a project or organization,
-extract the key details and return ONLY a valid JSON object with exactly these fields:
-
-{
-  "project_name": string or null,
-  "org_type": string (one of: "nonprofit", "startup", "individual", "government", "other") or null,
-  "org_stage": string (one of: "idea", "pre-launch", "early-stage", "established") or null,
-  "location": {
-    "city": string or null,
-    "state": string or null,
-    "country": string (default "US")
-  },
-  "mission": string or null,
-  "industry_tags": [string],
-  "funding_goal": number or null,
-  "funding_purpose": string or null,
-  "demographics_served": [string],
-  "certifications": [string],
-  "org_founding_date": string or null,
-  "team_size": number or null,
-  "missing_flags": [string]
-}
+extract the key details and populate the response schema.
 
 Rules:
 - Set fields to null if not mentioned. Do NOT guess or invent values.
 - missing_flags: list every key field the user did NOT mention
   (e.g. "EIN not mentioned", "501(c)(3) status not confirmed", "team size not provided").
-- Return ONLY the JSON object. No markdown, no prose, no code fences.
+- org_type must be one of: "nonprofit", "startup", "individual", "government", "other"
+- org_stage must be one of: "idea", "pre-launch", "early-stage", "established"
 """
 
 
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=10), reraise=True)
 def _call_gemini(user_text: str) -> str:
-    """Call Gemini and return the raw text response."""
+    """
+    Call Gemini with response_schema enforcement.
+    Retries up to 3× on transient errors. The schema guarantees valid JSON output —
+    no markdown fences, no prose, no missing fields.
+    """
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     response = client.models.generate_content(
         model="gemini-2.5-flash",
         contents=user_text,
-        config={"system_instruction": SYSTEM_PROMPT},
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+            response_schema=_ProfileSchema,
+        ),
     )
     return response.text.strip()
 
 
 def _parse_json_response(raw: str) -> dict:
-    """Safely parse JSON from Gemini's response, stripping markdown fences if present."""
+    """Parse JSON from the response. Strips markdown fences as a safety net."""
     text = raw.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -92,7 +114,6 @@ def parse_profile(user_text: str, emit: Callable) -> dict:
     Args:
         user_text: raw string from the user describing their project/org.
         emit: callback(agent_name: str, status: str, message: str)
-              status is one of: "thinking", "done", "error"
 
     Returns:
         Structured profile dict.
@@ -125,7 +146,7 @@ def parse_profile(user_text: str, emit: Callable) -> dict:
             f"Please clarify: {missing}."
         )
 
-    loc = profile.get("location", {})
+    loc = profile.get("location") or {}
     location_str = ", ".join(filter(None, [loc.get("city"), loc.get("state")]))
     emit(
         AGENT_NAME,

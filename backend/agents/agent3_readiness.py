@@ -7,6 +7,7 @@ Output: list[ReadinessResult] — one per grant, in same order as input
 
 Uses K2-Think-v2 — reasoning model suits eligibility analysis.
 """
+import asyncio
 import json
 from typing import Callable
 from models import UserProfile, GrantObject, ReadinessResult, SSEEvent
@@ -188,11 +189,13 @@ async def run(
         message=f"Checking eligibility for {total} grant(s)...",
     ))
 
-    results: list[ReadinessResult] = []
-    for i, grant in enumerate(grants):
-        result = await _check_one(profile, grant, emit, i, total, doc_checklist=doc_checklist, confirmed_docs=confirmed_docs)
-        if result is not None:
-            results.append(result)
+    # Fire all K2 eligibility checks concurrently — one API call per grant, all in parallel
+    tasks = [
+        _check_one(profile, grant, emit, i, total, doc_checklist=doc_checklist, confirmed_docs=confirmed_docs)
+        for i, grant in enumerate(grants)
+    ]
+    raw_results = await asyncio.gather(*tasks)
+    results: list[ReadinessResult] = [r for r in raw_results if r is not None]
 
     eligible_count = sum(1 for r in results if r.eligibility == "likely_eligible")
     maybe_count = sum(1 for r in results if r.eligibility == "maybe")
