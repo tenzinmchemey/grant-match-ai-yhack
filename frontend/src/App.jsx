@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink, LogOut, LayoutDashboard, ClipboardList, CheckSquare, Square, RefreshCw, Circle, XCircle } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -11,17 +11,6 @@ const AGENT_COLORS = {
   'pipeline':          'text-zinc-500',
 };
 
-// Strip the leading ## heading from section content since we render the title separately
-const renderSectionBody = (text) => {
-  const lines = text.split('\n').filter((line, i) => !(i === 0 && line.startsWith('## ')));
-  return lines.map(line => {
-    if (line.startsWith('# '))  return `<h2 class="text-base font-bold text-zinc-900 mt-5 mb-1.5">${line.slice(2)}</h2>`;
-    if (line.trim() === '---')  return `<hr class="border-zinc-100 my-4"/>`;
-    if (line.trim() === '')     return `<div class="h-2"></div>`;
-    const html = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\*(.*?)\*/g, '<em>$1</em>');
-    return `<p class="text-zinc-700 leading-relaxed text-sm">${html}</p>`;
-  }).join('');
-};
 
 export default function App({ session, onNavigate }) {
   // --- State Management ---
@@ -40,7 +29,7 @@ export default function App({ session, onNavigate }) {
   const [agentLogs, setAgentLogs]     = useState([]);
   const [grants, setGrants]           = useState(null);
   const [readiness, setReadiness]     = useState(null);
-  const [draftSections, setDraftSections] = useState([]); // [{title, content}]
+  const [applicationResult, setApplicationResult] = useState(null); // {grant_name, eligibility, questions, ...}
 
   // --- Document Advisor State ---
   const [jobId, setJobId]             = useState(null);
@@ -122,7 +111,7 @@ export default function App({ session, onNavigate }) {
     setAgentLogs([]);
     setGrants(null);
     setReadiness(null);
-    setDraftSections([]);
+    setApplicationResult(null);
     setDocChecklist(null);
     setConfirmedDocs([]);
     setJobId(null);
@@ -197,7 +186,7 @@ export default function App({ session, onNavigate }) {
     setIsPipelinePaused(false);
     setGrants(null);
     setReadiness(null);
-    setDraftSections([]);
+    setApplicationResult(null);
     setPipelineError(null);
 
     try {
@@ -230,9 +219,9 @@ export default function App({ session, onNavigate }) {
           }
         }
 
-        // Grant Writer streams sections one at a time
-        if (data.agent === 'Grant Writer' && data.status === 'section' && data.content) {
-          setDraftSections(prev => [...prev, { title: data.section || 'Section', content: data.content }]);
+        // Grant Writer emits a single done event with grant info + questions
+        if (data.agent === 'Grant Writer' && data.status === 'done' && data.result) {
+          setApplicationResult(data.result);
           setActiveTab('draft');
         }
 
@@ -260,9 +249,13 @@ export default function App({ session, onNavigate }) {
   };
 
   const copyToClipboard = () => {
-    const text = draftSections.map(s => `## ${s.title}\n\n${s.content}`).join('\n\n---\n\n');
+    if (!applicationResult) return;
+    const { grant_name, grant_funder, eligibility_label, qa_pairs, questions_source } = applicationResult;
+    const source = questions_source === 'scraped' ? 'Scraped from grant page' : 'Standard application questions';
+    const text = `Grant: ${grant_name}\nFunder: ${grant_funder}\nEligibility: ${eligibility_label}\n\nAPPLICATION Q&A (${source})\n\n`
+      + (qa_pairs || []).map((pair, i) => `Q${i + 1}: ${pair.question}\nA${i + 1}: ${pair.answer}`).join('\n\n');
     navigator.clipboard.writeText(text);
-    alert('Draft copied to clipboard!');
+    alert('Copied to clipboard!');
   };
 
   // --- Tab Config ---
@@ -270,7 +263,7 @@ export default function App({ session, onNavigate }) {
     { id: 'grants',    icon: Search,        label: 'Matched Grants',     count: grants?.length },
     { id: 'documents', icon: ClipboardList, label: 'Document Checklist', count: docChecklist ? (docChecklist.required_documents?.length ?? 0) : null },
     { id: 'readiness', icon: AlertCircle,   label: 'Eligibility',        count: readiness?.length },
-    { id: 'draft',     icon: FileText,      label: 'Draft Proposal',     count: draftSections.length || null },
+    { id: 'draft',     icon: FileText,      label: 'Application',        count: applicationResult ? (applicationResult.qa_pairs?.length ?? null) : null },
   ];
 
   return (
@@ -806,40 +799,85 @@ export default function App({ session, onNavigate }) {
               </div>
             )}
 
-            {/* TAB 4: DRAFT */}
+            {/* TAB 4: APPLICATION QUESTIONS */}
             {activeTab === 'draft' && (
-              <div>
-                {draftSections.length === 0 ? (
+              <div className="max-w-2xl mx-auto pb-12">
+                {!applicationResult ? (
                   <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
-                    {isProcessing ? <Loader2 className="w-8 h-8 animate-spin text-blue-400" /> : <FileText className="w-10 h-10" />}
-                    <p className="text-sm text-zinc-400">{isProcessing ? 'Agent 4 is drafting your proposal…' : 'Awaiting proposal draft.'}</p>
+                    {isReassessing ? <Loader2 className="w-8 h-8 animate-spin text-emerald-400" /> : <FileText className="w-10 h-10" />}
+                    <p className="text-sm text-zinc-400">{isReassessing ? 'Agent 4 is fetching application questions…' : 'Complete eligibility check to see application questions.'}</p>
                   </div>
                 ) : (
-                  <div className="max-w-2xl mx-auto pb-12">
-                    <div className="flex justify-between items-center pb-4 mb-6 border-b border-zinc-100 sticky top-0 bg-white z-10">
-                      <h3 className="font-bold text-zinc-900">Generated Proposal</h3>
+                  <>
+                    {/* Grant header card */}
+                    <div className="border border-zinc-200 rounded-xl overflow-hidden shadow-sm mb-6">
+                      <div className={`h-1 w-full ${applicationResult.eligibility === 'likely_eligible' ? 'bg-emerald-400' : applicationResult.eligibility === 'maybe' ? 'bg-amber-400' : 'bg-red-400'}`} />
+                      <div className="p-5">
+                        <div className="flex items-start justify-between gap-3 mb-3">
+                          <div>
+                            <h3 className="font-bold text-zinc-900 leading-snug">{applicationResult.grant_name}</h3>
+                            <p className="text-zinc-400 text-xs mt-0.5">{applicationResult.grant_funder} · {applicationResult.grant_amount}</p>
+                          </div>
+                          <span className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${applicationResult.eligibility === 'likely_eligible' ? 'bg-emerald-100 text-emerald-700' : applicationResult.eligibility === 'maybe' ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>
+                            {applicationResult.eligibility_label}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 mb-3">
+                          <div className="flex-1 bg-zinc-100 rounded-full h-2 overflow-hidden">
+                            <div className={`h-full rounded-full ${applicationResult.readiness_score > 75 ? 'bg-emerald-500' : applicationResult.readiness_score > 40 ? 'bg-amber-400' : 'bg-red-400'}`}
+                              style={{ width: `${applicationResult.readiness_score}%` }} />
+                          </div>
+                          <span className="text-xs font-bold text-zinc-600 shrink-0">Readiness {applicationResult.readiness_score}/100</span>
+                        </div>
+                        {applicationResult.verdict && (
+                          <p className="text-xs text-zinc-500 leading-relaxed mb-2">{applicationResult.verdict}</p>
+                        )}
+                        {applicationResult.hard_blockers?.length > 0 && (
+                          <div className="mt-2 space-y-1">
+                            <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Hard Blockers</p>
+                            {applicationResult.hard_blockers.map((b, i) => (
+                              <div key={i} className="text-xs bg-red-50 text-red-800 px-3 py-1.5 rounded-lg border border-red-100">{b}</div>
+                            ))}
+                          </div>
+                        )}
+                        {applicationResult.grant_url && (
+                          <a href={applicationResult.grant_url} target="_blank" rel="noreferrer"
+                            className="mt-3 inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium">
+                            <ExternalLink className="w-3 h-3" /> View grant page
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Application Q&A */}
+                    <div className="flex justify-between items-center mb-4">
+                      <div>
+                        <h3 className="font-bold text-zinc-900">Application Q&amp;A</h3>
+                        <p className="text-[11px] text-zinc-400 mt-0.5">
+                          {applicationResult.questions_source === 'scraped'
+                            ? `${applicationResult.qa_pairs?.length} questions scraped from the grant page`
+                            : `${applicationResult.qa_pairs?.length} standard questions (grant page had none)`}
+                        </p>
+                      </div>
                       <button onClick={copyToClipboard} className="text-xs font-medium flex items-center gap-1.5 text-zinc-500 hover:text-zinc-900 bg-zinc-100 hover:bg-zinc-200 px-3 py-1.5 rounded-lg transition-all">
                         <Copy className="w-3.5 h-3.5" /> Copy all
                       </button>
                     </div>
-                    <div className="space-y-8">
-                      {draftSections.map((section, idx) => (
-                        <div key={idx} className="animate-in fade-in duration-500">
-                          <h3 className="text-base font-bold text-zinc-900 mb-3 pb-2 border-b border-zinc-100">
-                            {section.title}
-                          </h3>
-                          <div dangerouslySetInnerHTML={{ __html: renderSectionBody(section.content) }} />
+
+                    <div className="space-y-4">
+                      {(applicationResult.qa_pairs || []).map((pair, i) => (
+                        <div key={i} className="border border-zinc-200 rounded-xl overflow-hidden bg-white">
+                          <div className="flex gap-3 px-4 py-3 bg-zinc-50 border-b border-zinc-100">
+                            <span className="shrink-0 w-5 h-5 rounded-full bg-blue-100 text-blue-600 text-[10px] font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
+                            <p className="text-sm font-semibold text-zinc-800 leading-snug">{pair.question}</p>
+                          </div>
+                          <div className="px-4 py-3">
+                            <p className="text-sm text-zinc-600 leading-relaxed">{pair.answer || <span className="text-zinc-300 italic">No answer generated.</span>}</p>
+                          </div>
                         </div>
                       ))}
                     </div>
-                    {isProcessing && (
-                      <div className="flex gap-1 text-blue-400 mt-6">
-                        <span className="animate-bounce text-lg">·</span>
-                        <span className="animate-bounce text-lg" style={{animationDelay:'0.15s'}}>·</span>
-                        <span className="animate-bounce text-lg" style={{animationDelay:'0.3s'}}>·</span>
-                      </div>
-                    )}
-                  </div>
+                  </>
                 )}
               </div>
             )}

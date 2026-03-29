@@ -173,11 +173,24 @@ def _normalize_grant_type(raw) -> str:
     return mapping.get(str(raw).lower(), "local_foundation")
 
 
-async def _save_results(user_id: str, readiness_results, grants, draft: str) -> None:
+async def _save_results(user_id: str, readiness_results, grants, application_result: dict | None) -> None:
     """
-    Save each readiness result as its own row. The draft from Agent 4 is
-    attached to the top grant's row (grants[0]) since that's what it writes for.
+    Save each readiness result as its own row. The application questions from Agent 4
+    are serialized into the draft column on the top grant's row (grants[0]).
     """
+    # Serialize questions into the draft column so no schema change is needed
+    draft_text = None
+    if application_result:
+        qa_pairs = application_result.get("qa_pairs") or []
+        source = application_result.get("questions_source", "generic")
+        source_label = "Scraped from grant page" if source == "scraped" else "Standard application questions"
+        if qa_pairs:
+            lines = [f"APPLICATION Q&A ({source_label})\n"]
+            for i, pair in enumerate(qa_pairs):
+                lines.append(f"Q{i + 1}: {pair.get('question', '')}")
+                lines.append(f"A{i + 1}: {pair.get('answer', '')}\n")
+            draft_text = "\n".join(lines)
+
     try:
         db = get_supabase()
         rows = []
@@ -193,7 +206,7 @@ async def _save_results(user_id: str, readiness_results, grants, draft: str) -> 
                 "soft_blockers": result.soft_blockers,
                 "missing_documents": result.missing_documents,
                 "verdict": result.verdict,
-                "draft": draft if i == 0 else None,
+                "draft": draft_text if i == 0 else None,
             })
         if rows:
             print(f"[Supabase] Saving {len(rows)} rows for user {user_id}")
