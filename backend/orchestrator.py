@@ -14,6 +14,7 @@ from models import SSEEvent, UserProfile, GrantObject
 from agents.agent1_parser import parse_profile
 from agents.agent2_finder import find_grants
 from agents import agent3_readiness, agent4_writer
+from supabase_client import get_supabase
 
 # In-memory store — sufficient for hackathon; replace with Redis for production
 job_store: dict[str, asyncio.Queue] = {}
@@ -159,7 +160,39 @@ def _normalize_grant_type(raw) -> str:
     return mapping.get(str(raw).lower(), "local_foundation")
 
 
-async def run_pipeline(job_id: str, user_text: str) -> None:
+async def _save_results(user_id: str, readiness_results, grants, draft: str) -> None:
+    """
+    Save each readiness result as its own row. The draft from Agent 4 is
+    attached to the top grant's row (grants[0]) since that's what it writes for.
+    """
+    try:
+        db = get_supabase()
+        rows = []
+        for i, (result, grant) in enumerate(zip(readiness_results, grants)):
+            rows.append({
+                "user_id": user_id,
+                "grant_name": result.grant,
+                "grant_funder": grant.funder,
+                "grant_amount_text": grant.amount_text,
+                "eligibility": result.eligibility,
+                "readiness_score": result.readiness_score,
+                "hard_blockers": result.hard_blockers,
+                "soft_blockers": result.soft_blockers,
+                "missing_documents": result.missing_documents,
+                "verdict": result.verdict,
+                "draft": draft if i == 0 else None,
+            })
+        if rows:
+            print(f"[Supabase] Saving {len(rows)} rows for user {user_id}")
+            response = db.table("grant_readiness").insert(rows).execute()
+            print(f"[Supabase] Save response: {response}")
+    except Exception as e:
+        import traceback
+        print(f"[Supabase] Failed to save results: {e}")
+        traceback.print_exc()
+
+
+async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
     loop = asyncio.get_running_loop()
     sync_emit = _make_sync_emit(job_id, loop)
 
@@ -199,7 +232,10 @@ async def run_pipeline(job_id: str, user_text: str) -> None:
         # Agent 4 — draft application for the top grant
         top_grant = grants[0]
         top_readiness = readiness_results[0]
-        await agent4_writer.run(profile, top_grant, top_readiness, emit)
+        draft = await agent4_writer.run(profile, top_grant, top_readiness, emit)
+
+        # Save all results to Supabase — does not affect the pipeline or SSE stream
+        await _save_results(user_id, readiness_results, grants, draft)
 
     except Exception as e:
         agent_name = _infer_agent_from_error(e)

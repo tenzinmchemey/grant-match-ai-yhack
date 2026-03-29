@@ -64,7 +64,8 @@ class SSEEvent(BaseModel):
 # ── API layer ─────────────────────────────────────────────────────────────────
 
 class MatchRequest(BaseModel):
-    message: str
+    description: str
+    user_id: str
 
 class MatchResponse(BaseModel):
     job_id: str

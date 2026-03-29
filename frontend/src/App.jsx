@@ -97,7 +97,7 @@ export default function App({ session }) {
       const response = await fetch('http://localhost:8000/api/match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: buildDescription() }),
+        body: JSON.stringify({ description: buildDescription(), user_id: session.user.id }),
       });
       
       const { job_id } = await response.json();

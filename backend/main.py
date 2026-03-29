@@ -36,9 +36,10 @@ GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMI
 class UserRequest(BaseModel):
     message: str
 
-# Frontend sends "description" — match what the frontend developer set up
+# Frontend sends "description" and "user_id"
 class MatchRequest(BaseModel):
     description: str
+    user_id: str
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
@@ -57,7 +58,7 @@ async def start_pipeline(request: MatchRequest, background_tasks: BackgroundTask
     and returns a job_id to connect to /api/stream/{job_id}.
     """
     job_id = orchestrator.create_job()
-    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.description)
+    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.description, request.user_id)
     return MatchResponse(job_id=job_id)
 
 
