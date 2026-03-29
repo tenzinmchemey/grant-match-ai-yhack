@@ -11,8 +11,8 @@ import asyncio
 import json
 import uuid
 from models import SSEEvent, UserProfile, GrantObject
-from agents.profile_parser import parse_profile
-from agents.grant_finder import find_grants
+from agents.agent1_parser import parse_profile
+from agents.agent2_finder import find_grants
 from agents import agent3_readiness, agent4_writer
 
 # In-memory store — sufficient for hackathon; replace with Redis for production
