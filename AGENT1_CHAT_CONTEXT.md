@@ -1,23 +1,32 @@
 # Agent 1 + 2 — Chat Context Summary
-## Session: March 28–29, 2026
+## Sessions: March 28–29, 2026
 
 ---
 
 ## What Was Built
 
-This branch contains Agents 1 and 2 of the Hyper-Local Grant Matcher pipeline.
+Full pipeline for Agents 1 and 2, plus a new Document Advisor agent, wired into the orchestrator with frontend support.
 
-### Files Created
+### Backend Files
 | File | Purpose |
 |------|---------|
-| `backend/agents/profile_parser.py` | Agent 1 — parses freeform user text into a structured profile dict |
-| `backend/agents/grant_finder.py` | Agent 2 — searches for grants and scores them by fit |
-| `backend/agents/__init__.py` | Exports `parse_profile` and `find_grants` |
+| `backend/agents/agent1_parser.py` | Agent 1 — parses freeform user text into a structured profile dict |
+| `backend/agents/agent2_finder.py` | Agent 2 — searches for grants via Gemini + Google Search grounding, scores by fit |
+| `backend/agents/agent_doc_checklist.py` | Document Advisor — generates tailored required/suggested doc checklist from profile |
+| `backend/agents/agent3_readiness.py` | Agent 3 (Tenzin) — eligibility checker, now accepts doc_checklist + confirmed_docs |
+| `backend/agents/agent4_writer.py` | Agent 4 (Tenzin) — grant writer, streams sections |
+| `backend/agents/__init__.py` | Exports `parse_profile`, `find_grants`, `build_doc_checklist` |
 | `backend/data/fallback_grants.json` | 17 hardcoded CT-focused grants for demo safety |
-| `backend/.env.example` | Template for required API keys |
+| `backend/orchestrator.py` | Pipeline orchestrator — job queues, SSE streaming, job_results store, reassess support |
+| `backend/main.py` | FastAPI app — `/api/match`, `/api/stream/{job_id}`, `/api/jobs/{job_id}/reassess` |
+| `backend/models.py` | Pydantic models — UserProfile, GrantObject, ReadinessResult, SSEEvent, ReassessRequest |
+| `backend/llm.py` | Shared LLM clients — `call_k2()` (Agent 3), `call_gemini()` (Agent 4) |
+| `backend/smoke_test.py` | Direct + HTTP end-to-end tests for Agents 1, Doc Checklist, Agent 2, reassess |
 
-### Files Removed
-- `backend/main.py` — deleted from this branch at user request (backend dev owns it on main)
+### Frontend Files
+| File | Purpose |
+|------|---------|
+| `frontend/src/App.jsx` | Full React UI — 4-tab layout, document checklist with checkboxes, reassess flow |
 
 ---
 
@@ -25,174 +34,229 @@ This branch contains Agents 1 and 2 of the Hyper-Local Grant Matcher pipeline.
 
 | Role | Service | Key Env Var |
 |------|---------|-------------|
-| LLM + Search | Google Gemini 2.5 Flash | `GEMINI_API_KEY` |
-| Unused (reserved) | Kimi K2 (Moonshot AI) | `K2_API_KEY` |
+| Profile parsing + grant search | Google Gemini 2.5 Flash (`google-genai` SDK) | `GEMINI_API_KEY` |
+| Eligibility checking (Agent 3) | K2-Think-v2 via `https://api.k2think.ai` | `K2_API_KEY` |
+| Database persistence | Supabase (`grant_readiness` table) | `SUPABASE_URL`, `SUPABASE_KEY` |
 
-**Note on K2:** `K2_API_KEY` starts with `IFM-`. Research confirmed Kimi K2 uses the OpenAI-compatible SDK:
-```python
-from openai import OpenAI
-client = OpenAI(api_key=K2_API_KEY, base_url="https://api.moonshot.ai/v1")
-# model: "kimi-k2-0905-preview" or "kimi-k2-thinking"
-```
-K2 is not yet wired into the agents — Gemini handles everything currently.
+**K2 notes:** Key starts with `IFM-`. Agent 3 uses it via raw httpx (in `llm.py`). K2 returns a `<think>...</think>` reasoning block before the answer — `call_k2()` strips it before returning.
 
 ---
 
-## How the Agents Work
+## Full Pipeline Flow
 
-### Agent 1 — `parse_profile(user_text, emit) -> dict`
-1. Sends user text to Gemini with a strict JSON extraction prompt
-2. Validates that `location`, `org_type`, and `mission` are present
-3. Raises `ValueError` if required fields are missing
-4. Returns structured profile dict
+```
+POST /api/match { description, user_id }
+        │
+        ▼
+  Orchestrator creates job_id, starts background task
+        │
+        ▼
+  Agent 1 — parse_profile(user_text, emit) -> dict
+        │  Gemini 2.5 Flash, strict JSON extraction
+        │  Raises ValueError if location/org_type/mission missing
+        ▼
+  Document Advisor — build_doc_checklist(profile, emit) -> dict
+        │  Gemini 2.5 Flash, generates required + suggested doc lists
+        │  Ranked by importance, tailored to org type + industry
+        │  Failure is non-blocking — pipeline continues
+        ▼
+  Agent 2 — find_grants(profile, emit) -> list[dict]
+        │  Gemini + Google Search grounding (3 queries)
+        │  Falls back to fallback_grants.json if < 3 live results
+        │  Scores + ranks top 5 by fit score
+        ▼
+  Agent 3 — agent3_readiness.run(profile, grants, emit,
+        │       doc_checklist=..., confirmed_docs=None)
+        │  K2-Think-v2, checks eligibility per grant
+        │  Cross-references required docs against confirmed_docs
+        │  Missing rank 1-3 required docs → hard blockers
+        ▼
+  Agent 4 — agent4_writer.run(profile, top_grant, top_readiness, emit)
+        │  Gemini 2.5 Flash, drafts 5 sections one at a time
+        │  Each section emitted as SSEEvent(status="section")
+        ▼
+  _save_results(user_id, readiness_results, grants, draft)
+        │  Saves to Supabase grant_readiness table
+        ▼
+  SSE stream closes (pipeline done sentinel)
+```
 
-**Output schema:**
+---
+
+## Document Advisor — `build_doc_checklist(profile, emit) -> dict`
+
+Runs after Agent 1. Single Gemini call. Returns:
+
 ```json
 {
-  "project_name": "...",
-  "org_type": "nonprofit",
-  "org_stage": "pre-launch",
-  "location": { "city": "New Haven", "state": "CT", "country": "US" },
-  "mission": "...",
-  "industry_tags": ["food security", "urban agriculture"],
-  "funding_goal": 5000,
-  "funding_purpose": null,
-  "demographics_served": ["low-income families"],
-  "certifications": [],
-  "org_founding_date": null,
-  "team_size": null,
-  "missing_flags": ["EIN not mentioned", "501(c)(3) status not confirmed"]
+  "org_summary": "Pre-launch nonprofit focused on food security in New Haven, CT",
+  "required_documents": [
+    { "name": "EIN documentation", "description": "...", "reason": "...", "rank": 1 },
+    { "name": "IRS 501(c)(3) determination letter", "description": "...", "reason": "...", "rank": 2 }
+  ],
+  "suggested_documents": [
+    { "name": "Board of Directors list", "description": "...", "reason": "...", "rank": 1 }
+  ]
 }
 ```
 
-### Agent 2 — `find_grants(profile, emit) -> list[dict]`
-1. Builds 3 targeted search queries from the profile (location + org type + tags)
-2. Calls Gemini with Google Search grounding — Gemini browses the web in real time
-3. Extracts structured grant objects from the search text (second Gemini call)
-4. Falls back to `fallback_grants.json` if < 3 live results
-5. Scores all grants against the profile via a third Gemini call (rubric below)
-6. Returns top 5 sorted by fit score descending
+- `required_documents` — virtually all funders require these, tailored to org type + industry
+- `suggested_documents` — some funders require these; not universal
+- Industry-aware: solar startup gets different docs than food nonprofit
+- Emitted to frontend as `SSEEvent(agent="Document Advisor", status="done", result=checklist)`
 
-**Fit score rubric (0–100):**
-| Factor | Points |
-|--------|--------|
-| Location match (city or state) | 25 |
-| Org type eligibility | 25 |
-| Keyword overlap with industry_tags | 20 |
-| Funding range fits funding_goal | 15 |
-| Deadline not expired | 15 |
+---
 
-**Output schema (each grant):**
-```json
-{
-  "rank": 1,
-  "name": "...",
-  "organization": "...",
-  "funder_type": "local_foundation",
-  "amount_min": 2000,
-  "amount_max": 10000,
-  "deadline": "2025-09-01",
-  "deadline_status": "open",
-  "link": "https://...",
-  "eligibility_summary": "...",
-  "requirements": ["501(c)(3) required", "..."],
-  "fit_score": 87,
-  "fit_breakdown": {
-    "location_match": true,
-    "org_type_match": true,
-    "keyword_overlap": ["food security", "community development"],
-    "funding_range_match": true,
-    "deadline_valid": true
-  },
-  "fit_reason": "Strong CT location match, nonprofit eligible, food security aligns with funder priorities",
-  "reasoning": "..."
-}
+## Reassess Flow
+
+User can check off documents they have in the frontend, then re-run Agent 3:
+
 ```
+POST /api/jobs/{job_id}/reassess
+Body: { "confirmed_documents": ["EIN documentation", "IRS 501(c)(3) letter", ...] }
+Returns: { "reassess_job_id": "..." }
+
+GET /api/stream/{reassess_job_id}
+→ Re-runs Agent 3 only with updated confirmed_docs
+→ Returns updated readiness scores + blockers
+```
+
+**Orchestrator stores job results** in `job_results[job_id]`:
+- `profile_dict` — set after Agent 1
+- `doc_checklist` — set after Document Advisor
+- `grants_dicts` — set after Agent 2
+
+These persist after the SSE stream is consumed so `/reassess` can use them.
+
+---
+
+## Agent 3 — Document Cross-Reference (updated)
+
+`agent3_readiness.run()` now accepts:
+```python
+async def run(profile, grants, emit, doc_checklist=None, confirmed_docs=None)
+```
+
+When `doc_checklist` and `confirmed_docs` are provided, the prompt includes a cross-reference section:
+- Missing required doc rank 1–3 → `hard_blocker`, -20 pts
+- Missing required doc rank 4+ → `soft_blocker`, -10 pts
+- Missing suggested doc (only if grant requires it) → `soft_blocker`, -5 pts
+
+First pipeline run: `confirmed_docs=None` (user hasn't confirmed anything yet — soft blockers only).
+Reassess run: `confirmed_docs=[list of names]` — precise cross-reference.
 
 ---
 
 ## emit() Callback Contract
 
-Both agents use the same 3-arg callback:
+All agents use the same 3-arg sync callback (Agents 1, 2, Doc Advisor):
 ```python
 emit(agent_name: str, status: str, message: str)
 # status: "thinking" | "done" | "error"
-
-# Examples:
-emit("Profile Parser", "thinking", "Extracting project details...")
-emit("Profile Parser", "done", "Profile extracted successfully ✓")
-emit("Grant Finder", "thinking", "Searching (1/3): New Haven CT nonprofit grant 2025...")
-emit("Grant Finder", "done", "Top 5 matches identified ✓")
-emit("Grant Finder", "error", "Live search failed, using fallback data")
 ```
 
----
-
-## How to Import (for backend dev)
-
+Agent 3 and 4 are async and use:
 ```python
-from agents.profile_parser import parse_profile
-from agents.grant_finder import find_grants
+await emit(SSEEvent(agent=..., status=..., message=..., result=..., section=..., content=...))
 ```
+
+The orchestrator provides `_make_sync_emit()` to bridge sync agents into the async queue.
 
 ---
 
-## Fields Agent Dev 2 Depends On (do NOT rename)
+## Frontend — App.jsx
+
+**4 tabs:**
+1. **Matched Grants** — grant cards with fit score bar
+2. **Document Checklist** — required (red) + suggested (amber) docs with checkboxes; Re-assess button
+3. **Eligibility** — readiness score bars, hard/soft blockers, missing documents with link back to checklist
+4. **Draft Proposal** — sections rendered as cards with clean headings
+
+**Key state:**
+- `jobId` — stored after `/api/match`, used for reassess call
+- `docChecklist` — populated from `Document Advisor` SSE done event
+- `confirmedDocs` — array of checked-off document names; persisted to `localStorage` keyed by `jobId`
+- `pipelineError` — captures first error from SSE stream; shows banner with Retry button
+- `draftSections` — `[{title, content}]` from Grant Writer section events
+
+**Auto-tab switching:**
+- Document Advisor done → switch to Documents tab
+- Readiness Checker done → switch to Eligibility tab
+- Grant Writer first section → switch to Draft tab
+
+**Error recovery:**
+- Any `status === "error"` SSE event captured into `pipelineError`
+- Red banner in right panel shows agent name + message + Retry button
+- Retry re-runs the full pipeline with same form data
+
+**Profile completeness indicator:**
+- 3 pills (Org type / Location / Mission) above submit button
+- Turn green with checkmark as each required field is filled
+- `X/3 required` counter; submit button disabled until all 3 complete
+
+---
+
+## Agent 2 Output Schema (fields Agent 3/4 depend on — do NOT rename)
 
 | Field | Used by |
 |-------|---------|
-| `requirements` array (on each grant) | Agent 3 cross-references against profile |
+| `requirements` array | Agent 3 cross-references against profile |
 | `funder_type` | Agent 4 sets writing tone |
 | `fit_score` | Frontend displays on grant cards |
 | `eligibility_summary` | Agent 3 uses as context |
 | `missing_flags` (from profile) | Agent 3 uses for blockers checklist |
 
----
-
-## Setup
-
-1. Copy `backend/.env.example` → `backend/.env` and fill in keys
-2. Install dependencies (use system Python 3.14, NOT the Mac venv):
-   ```
-   pip install google-genai python-dotenv fastapi uvicorn
-   ```
-3. Run backend:
-   ```
-   uvicorn main:app --reload
-   ```
+Orchestrator's `_normalize_grant()` maps Agent 2's field names to `GrantObject` schema:
+- `organization` → `funder`
+- `funder_type` → `grant_type`
+- `link` → `url`
+- `eligibility_summary` → `requirements`
 
 ---
 
-## Known Issues / TODOs
+## Supabase Integration (added in integration-2)
+
+Pipeline saves results after Agent 4 completes:
+```python
+await _save_results(user_id, readiness_results, grants, draft)
+```
+
+Table: `grant_readiness` — one row per grant per run, with eligibility, scores, blockers, and draft (on top grant only).
+
+`user_id` is threaded through from `POST /api/match { description, user_id }`.
+
+---
+
+## Smoke Test
+
+```bash
+# Direct agent tests — no server needed, just .env with GEMINI_API_KEY:
+cd backend && python smoke_test.py
+
+# Full HTTP end-to-end test — server must be running:
+python smoke_test.py --http
+```
+
+Tests: Agent 1 (nonprofit CT + solar startup TX), Doc Checklist on both inputs (verifies industry differentiation), Agent 2, cross-field dependency check, ValueError on vague input, full HTTP pipeline + reassess endpoint.
+
+---
+
+## Known Issues / Notes
 
 | Issue | Notes |
 |-------|-------|
-| Broken venv | `backend/venv/` was created on Mac, won't run on Windows — recreate with Windows Python |
-| `main.py` deleted from this branch | Backend dev needs to re-add and wire in `parse_profile` + `find_grants` |
-| K2 API unused | Kimi K2 key is in `.env` but not wired into any agent yet |
+| `backend/venv/` broken | Created on Mac, won't run on Windows — recreate with Windows Python |
 | Windows encoding | `✓` in emit messages can crash `cp1252` terminals — fine in FastAPI/SSE runtime |
 | Grant search quality | Gemini Search grounding hits Google, not a real grants DB — fallback list covers demo |
+| `job_results` memory | Grows unbounded — fine for hackathon, replace with Redis for production |
+| K2 API key format | Starts with `IFM-` — uses `https://api.k2think.ai/v1/chat/completions` endpoint |
 
 ---
 
-## Smoke Test Result (verified working)
+## Branch History
 
-```
-=== AGENT 1 ===
-[Profile Parser] [thinking] Starting profile extraction...
-[Profile Parser] [thinking] Identified: nonprofit, New Haven, CT, community development focus ✓
-[Profile Parser] [done] Profile extracted successfully ✓
-
-=== AGENT 2 ===
-[Grant Finder] [thinking] Searching (1/3): New Haven CT nonprofit grant 2025 community development
-[Grant Finder] [thinking] Extracted 23 distinct grants from live search.
-[Grant Finder] [thinking] Scoring 23 grants against your profile...
-[Grant Finder] [done] Top 5 matches identified ✓
-
-Results:
-  [87] Small Grants Program — Community Foundation for Greater New Haven
-  [87] Emerging Grant Program — New Alliance Foundation
-  [87] Ralph J. Torraco Food Bank/Shelter Fund Grant — UNICO Foundation
-  [87] Eversource Energy Foundation Grant Opportunities
-  [87] Community Grants — American Savings Foundation
-```
+| Branch | What it contains |
+|--------|-----------------|
+| `Agent1-Checklist` | Agents 1 + 2 + Doc Advisor + frontend, standalone |
+| `integration-2` | Full integrated pipeline with Supabase, all 4 agents wired |
+| `optimized-agent` | Branched from `integration-2` — current working branch |
