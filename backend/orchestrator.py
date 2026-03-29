@@ -13,17 +13,30 @@ import uuid
 from models import SSEEvent, UserProfile, GrantObject
 from agents.agent1_parser import parse_profile
 from agents.agent2_finder import find_grants
+from agents.agent_doc_checklist import build_doc_checklist
 from agents import agent3_readiness, agent4_writer
 from supabase_client import get_supabase
 
-# In-memory store — sufficient for hackathon; replace with Redis for production
+# In-memory stores — sufficient for hackathon; replace with Redis for production
 job_store: dict[str, asyncio.Queue] = {}
+
+# Persists pipeline results after the SSE stream is consumed so /reassess can use them
+job_results: dict[str, dict] = {}
+# { job_id: { "profile_dict": dict, "grants_dicts": list, "doc_checklist": dict | None } }
 
 
 def create_job() -> str:
     job_id = str(uuid.uuid4())
     job_store[job_id] = asyncio.Queue()
+    job_results[job_id] = {"profile_dict": None, "grants_dicts": None, "doc_checklist": None}
     return job_id
+
+
+def create_reassess_job() -> str:
+    """Create a new SSE queue for a re-assessment run. Returns the new reassess_job_id."""
+    reassess_id = str(uuid.uuid4())
+    job_store[reassess_id] = asyncio.Queue()
+    return reassess_id
 
 
 async def _emit(job_id: str, event: SSEEvent) -> None:
@@ -204,11 +217,33 @@ async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
         # Wrapped in to_thread because parse_profile is synchronous + makes blocking network calls
         profile_dict = await asyncio.to_thread(parse_profile, user_text, sync_emit)
         profile = UserProfile(**_normalize_profile(profile_dict))
+        job_results[job_id]["profile_dict"] = profile_dict
+
+        # Document Advisor — generate tailored grant document checklist from the profile
+        # Runs after Agent 1 so it has a validated profile; result is emitted to frontend
+        # and does not block Agent 2 (pipeline continues regardless of checklist content)
+        try:
+            doc_checklist = await asyncio.to_thread(build_doc_checklist, profile_dict, sync_emit)
+            job_results[job_id]["doc_checklist"] = doc_checklist
+            await emit(SSEEvent(
+                agent="Document Advisor",
+                status="done",
+                message="Document checklist ready",
+                result=doc_checklist,
+            ))
+        except Exception as e:
+            await emit(SSEEvent(
+                agent="Document Advisor",
+                status="error",
+                message=f"Could not generate document checklist: {e}",
+            ))
+            doc_checklist = None
 
         # Agent 2 — find matching grants
         # Wrapped in to_thread for the same reason
         grants_dicts = await asyncio.to_thread(find_grants, profile_dict, sync_emit)
         grants = [GrantObject(**_normalize_grant(g)) for g in grants_dicts]
+        job_results[job_id]["grants_dicts"] = grants_dicts
 
         if not grants:
             await emit(SSEEvent(
@@ -219,7 +254,11 @@ async def run_pipeline(job_id: str, user_text: str, user_id: str) -> None:
             return
 
         # Agent 3 — check readiness and eligibility for all matched grants
-        readiness_results = await agent3_readiness.run(profile, grants, emit)
+        # Pass doc_checklist so it can cross-reference required documents;
+        # confirmed_docs is None on first run (user hasn't checked off anything yet)
+        readiness_results = await agent3_readiness.run(
+            profile, grants, emit, doc_checklist=doc_checklist, confirmed_docs=None
+        )
 
         if not readiness_results:
             await emit(SSEEvent(
@@ -272,6 +311,55 @@ async def stream_events(job_id: str):
             yield f"data: {event.model_dump_json()}\n\n"
     finally:
         job_store.pop(job_id, None)
+
+
+async def run_reassessment(reassess_id: str, original_job_id: str, confirmed_docs: list[str]) -> None:
+    """
+    Re-runs Agent 3 only, using the stored profile/grants/checklist from a completed pipeline job
+    and the user's freshly confirmed document list. Streams results via the reassess_id queue.
+    """
+    async def emit(event: SSEEvent):
+        await _emit(reassess_id, event)
+
+    results = job_results.get(original_job_id)
+    if not results or not results.get("profile_dict") or not results.get("grants_dicts"):
+        await emit(SSEEvent(
+            agent="Readiness Checker",
+            status="error",
+            message="Original pipeline results not found. Please re-run the full pipeline.",
+        ))
+        await job_store[reassess_id].put(None)
+        return
+
+    profile = UserProfile(**_normalize_profile(results["profile_dict"]))
+    grants = [GrantObject(**_normalize_grant(g)) for g in results["grants_dicts"]]
+    doc_checklist = results.get("doc_checklist")
+
+    await emit(SSEEvent(
+        agent="Readiness Checker",
+        status="thinking",
+        message=f"Re-assessing eligibility with {len(confirmed_docs)} confirmed document(s)...",
+    ))
+
+    try:
+        readiness_results = await agent3_readiness.run(
+            profile, grants, emit, doc_checklist=doc_checklist, confirmed_docs=confirmed_docs
+        )
+
+        if not readiness_results:
+            await emit(SSEEvent(
+                agent="Readiness Checker",
+                status="error",
+                message="Could not determine eligibility for any grants.",
+            ))
+    except Exception as e:
+        await emit(SSEEvent(
+            agent="Readiness Checker",
+            status="error",
+            message=str(e),
+        ))
+    finally:
+        await job_store[reassess_id].put(None)
 
 
 def _infer_agent_from_error(e: Exception) -> str:

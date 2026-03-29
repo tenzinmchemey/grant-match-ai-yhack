@@ -1,20 +1,22 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink, LogOut, LayoutDashboard } from 'lucide-react';
+import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink, LogOut, LayoutDashboard, ClipboardList, CheckSquare, Square, RefreshCw, Circle, XCircle } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
 const AGENT_COLORS = {
   'Profile Parser':    'text-violet-400',
+  'Document Advisor':  'text-purple-400',
   'Grant Finder':      'text-blue-400',
   'Readiness Checker': 'text-amber-400',
   'Grant Writer':      'text-emerald-400',
   'pipeline':          'text-zinc-500',
 };
 
-const renderMarkdown = (text) => {
-  return text.split('\n').map((line) => {
-    if (line.startsWith('## ')) return `<h2 class="text-base font-bold text-zinc-900 mt-5 mb-1.5">${line.slice(3)}</h2>`;
-    if (line.startsWith('# '))  return `<h1 class="text-lg font-bold text-zinc-900 mt-6 mb-2">${line.slice(2)}</h1>`;
-    if (line.trim() === '---')  return `<hr class="border-zinc-100 my-5"/>`;
+// Strip the leading ## heading from section content since we render the title separately
+const renderSectionBody = (text) => {
+  const lines = text.split('\n').filter((line, i) => !(i === 0 && line.startsWith('## ')));
+  return lines.map(line => {
+    if (line.startsWith('# '))  return `<h2 class="text-base font-bold text-zinc-900 mt-5 mb-1.5">${line.slice(2)}</h2>`;
+    if (line.trim() === '---')  return `<hr class="border-zinc-100 my-4"/>`;
     if (line.trim() === '')     return `<div class="h-2"></div>`;
     const html = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\*(.*?)\*/g, '<em>$1</em>');
     return `<p class="text-zinc-700 leading-relaxed text-sm">${html}</p>`;
@@ -34,14 +36,36 @@ export default function App({ session, onNavigate }) {
     hasEIN: '', has501c3: '', certifications: [],
   });
 
-  // Agent Data State
-  const [agentLogs, setAgentLogs] = useState([]);
-  const [grants, setGrants] = useState(null);
-  const [readiness, setReadiness] = useState(null);
-  const [draftSections, setDraftSections] = useState([]);
+  // --- Agent Data State ---
+  const [agentLogs, setAgentLogs]     = useState([]);
+  const [grants, setGrants]           = useState(null);
+  const [readiness, setReadiness]     = useState(null);
+  const [draftSections, setDraftSections] = useState([]); // [{title, content}]
+
+  // --- Document Advisor State ---
+  const [jobId, setJobId]             = useState(null);
+  const [docChecklist, setDocChecklist] = useState(null);
+  const [confirmedDocs, setConfirmedDocs] = useState([]);
+  const [isReassessing, setIsReassessing] = useState(false);
+
+  // --- Error State ---
+  const [pipelineError, setPipelineError] = useState(null); // {agent, message}
 
   const logsEndRef = useRef(null);
 
+  // Persist confirmedDocs to localStorage keyed by jobId
+  useEffect(() => {
+    if (jobId) localStorage.setItem(`confirmedDocs_${jobId}`, JSON.stringify(confirmedDocs));
+  }, [confirmedDocs, jobId]);
+
+  // Restore confirmedDocs when jobId is set (e.g. after page refresh — jobId comes from state init so this only fires if jobId changes from null)
+  useEffect(() => {
+    if (!jobId) return;
+    const saved = localStorage.getItem(`confirmedDocs_${jobId}`);
+    if (saved) setConfirmedDocs(JSON.parse(saved));
+  }, [jobId]);
+
+  // --- Form Helpers ---
   const setField = (field, value) => setFormData(prev => ({ ...prev, [field]: value }));
 
   const toggleCert = (cert) => setFormData(prev => ({
@@ -50,6 +74,10 @@ export default function App({ session, onNavigate }) {
       ? prev.certifications.filter(c => c !== cert)
       : [...prev.certifications, cert],
   }));
+
+  const toggleDoc = (docName) => setConfirmedDocs(prev =>
+    prev.includes(docName) ? prev.filter(d => d !== docName) : [...prev, docName]
+  );
 
   const buildDescription = () => {
     const f = formData;
@@ -73,24 +101,30 @@ export default function App({ session, onNavigate }) {
     return parts.join('. ');
   };
 
-  const isFormValid = formData.orgType && (formData.city || formData.state) && formData.mission;
+  // --- Profile completeness ---
+  const requiredFields = [
+    { label: 'Org type',  filled: !!formData.orgType },
+    { label: 'Location',  filled: !!(formData.city || formData.state) },
+    { label: 'Mission',   filled: !!formData.mission },
+  ];
+  const filledCount  = requiredFields.filter(f => f.filled).length;
+  const isFormValid  = filledCount === requiredFields.length;
 
-  // Auto-scroll the terminal logs
   useEffect(() => {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [agentLogs]);
 
-  // --- API / Spec Logic ---
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!isFormValid) return;
-
-    // Reset UI for a fresh run
+  // --- Core pipeline runner (shared by submit + retry) ---
+  const startPipeline = async () => {
     setIsProcessing(true);
     setAgentLogs([]);
     setGrants(null);
     setReadiness(null);
     setDraftSections([]);
+    setDocChecklist(null);
+    setConfirmedDocs([]);
+    setJobId(null);
+    setPipelineError(null);
     setActiveTab('grants');
 
     try {
@@ -99,54 +133,136 @@ export default function App({ session, onNavigate }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ description: buildDescription(), user_id: session.user.id }),
       });
-      
-      const { job_id } = await response.json();
 
-      // 2. Open SSE stream using job_id
+      if (!response.ok) throw new Error(`Server error ${response.status}`);
+
+      const { job_id } = await response.json();
+      setJobId(job_id);
+
       const eventSource = new EventSource(`http://localhost:8000/api/stream/${job_id}`);
 
       eventSource.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        
-        // Push every event to the terminal log
-        setAgentLogs((prev) => [...prev, data]);
+        setAgentLogs(prev => [...prev, data]);
 
-        // Route the 'done' payloads to the correct UI components
+        // Capture the first fatal error to show in the panel
+        if (data.status === 'error') {
+          setPipelineError(prev => prev ?? { agent: data.agent, message: data.message });
+        }
+
         if (data.status === 'done' && data.result) {
-          if (data.agent === 'Grant Finder') {
+          if (data.agent === 'Document Advisor') {
+            setDocChecklist(data.result);
+            setActiveTab('documents');
+          } else if (data.agent === 'Grant Finder') {
             setGrants(data.result);
           } else if (data.agent === 'Readiness Checker') {
             setReadiness(Array.isArray(data.result) ? data.result : [data.result]);
-            setActiveTab('readiness'); // Auto-switch to show them the blockers
-          } else if (data.agent === 'Grant Writer') {
-            setDraftSections((prev) => [...prev, data.result]);
-            setActiveTab('draft'); // Auto-switch to show the typing text
+            setActiveTab('readiness');
           }
+          // Grant Writer done: sections already stored via 'section' events below
         }
 
-        // Clean up connection
+        // Grant Writer — store each section as {title, content}
+        if (data.agent === 'Grant Writer' && data.status === 'section' && data.content) {
+          setDraftSections(prev => [...prev, { title: data.section || 'Section', content: data.content }]);
+          setActiveTab('draft');
+        }
+
+        if (data.agent === 'pipeline' && data.status === 'done') {
+          eventSource.close();
+          setIsProcessing(false);
+        }
+        // Fallback close
         if (data.agent === 'Grant Writer' && data.status === 'done') {
           eventSource.close();
           setIsProcessing(false);
         }
       };
 
-      eventSource.onerror = (error) => {
-        console.error("SSE Connection lost:", error);
+      eventSource.onerror = () => {
         eventSource.close();
         setIsProcessing(false);
+        setPipelineError(prev => prev ?? { agent: 'pipeline', message: 'Connection to server lost.' });
       };
 
     } catch (error) {
-      console.error("Failed to start orchestrator:", error);
       setIsProcessing(false);
+      setPipelineError({ agent: 'pipeline', message: error.message });
+    }
+  };
+
+  const handleSubmit = (e) => { e.preventDefault(); if (isFormValid) startPipeline(); };
+  const handleRetry  = () => startPipeline();
+
+  // --- Reassess Logic ---
+  const handleReassess = async () => {
+    if (!jobId || confirmedDocs.length === 0 || !grants) return;
+
+    setIsReassessing(true);
+    setPipelineError(null);
+    setAgentLogs(prev => [...prev, {
+      agent: 'Readiness Checker',
+      status: 'thinking',
+      message: `Re-assessing with ${confirmedDocs.length} confirmed document(s)...`,
+    }]);
+
+    try {
+      const response = await fetch(`http://localhost:8000/api/jobs/${jobId}/reassess`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed_documents: confirmedDocs }),
+      });
+
+      if (!response.ok) throw new Error(`Reassess failed: ${response.status}`);
+
+      const { reassess_job_id } = await response.json();
+      const eventSource = new EventSource(`http://localhost:8000/api/stream/${reassess_job_id}`);
+
+      eventSource.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        setAgentLogs(prev => [...prev, data]);
+
+        if (data.status === 'error') {
+          setPipelineError(prev => prev ?? { agent: data.agent, message: data.message });
+        }
+
+        if (data.status === 'done' && data.result && data.agent === 'Readiness Checker') {
+          setReadiness(Array.isArray(data.result) ? data.result : [data.result]);
+          setActiveTab('readiness');
+        }
+
+        if (data.agent === 'pipeline' && data.status === 'done') {
+          eventSource.close();
+          setIsReassessing(false);
+        }
+      };
+
+      eventSource.onerror = () => {
+        eventSource.close();
+        setIsReassessing(false);
+        setPipelineError(prev => prev ?? { agent: 'pipeline', message: 'Reassess connection lost.' });
+      };
+
+    } catch (error) {
+      setIsReassessing(false);
+      setPipelineError({ agent: 'Readiness Checker', message: error.message });
     }
   };
 
   const copyToClipboard = () => {
-    navigator.clipboard.writeText(draftSections.join('\n\n'));
+    const text = draftSections.map(s => `## ${s.title}\n\n${s.content}`).join('\n\n---\n\n');
+    navigator.clipboard.writeText(text);
     alert('Draft copied to clipboard!');
   };
+
+  // --- Tab Config ---
+  const tabs = [
+    { id: 'grants',    icon: Search,        label: 'Matched Grants',     count: grants?.length },
+    { id: 'documents', icon: ClipboardList, label: 'Document Checklist', count: docChecklist ? (docChecklist.required_documents?.length ?? 0) : null },
+    { id: 'readiness', icon: AlertCircle,   label: 'Eligibility',        count: readiness?.length },
+    { id: 'draft',     icon: FileText,      label: 'Draft Proposal',     count: draftSections.length || null },
+  ];
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/30 to-zinc-100 text-zinc-900 font-sans selection:bg-blue-200">
@@ -320,8 +436,24 @@ export default function App({ session, onNavigate }) {
                 </div>
               </div>
 
-              {/* Submit */}
-              <div className="px-5 py-4">
+              {/* Submit + completeness indicator */}
+              <div className="px-5 py-4 flex flex-col gap-3">
+                {/* Required field pills */}
+                <div className="flex items-center gap-3">
+                  {requiredFields.map(f => (
+                    <div key={f.label} className={`flex items-center gap-1 text-[11px] font-medium transition-colors ${f.filled ? 'text-emerald-600' : 'text-zinc-400'}`}>
+                      {f.filled
+                        ? <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        : <Circle className="w-3 h-3 shrink-0" />
+                      }
+                      {f.label}
+                    </div>
+                  ))}
+                  <span className={`ml-auto text-[11px] font-bold ${isFormValid ? 'text-emerald-600' : 'text-zinc-400'}`}>
+                    {filledCount}/{requiredFields.length} required
+                  </span>
+                </div>
+
                 <button type="submit" disabled={isProcessing || !isFormValid}
                   className="w-full bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-semibold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-blue-500/20">
                   {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -341,7 +473,7 @@ export default function App({ session, onNavigate }) {
               </div>
               <Terminal className="w-3.5 h-3.5 text-zinc-500 ml-1" />
               <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-widest">Agent Pipeline</span>
-              {isProcessing && <Loader2 className="w-3 h-3 text-blue-400 animate-spin ml-auto" />}
+              {(isProcessing || isReassessing) && <Loader2 className="w-3 h-3 text-blue-400 animate-spin ml-auto" />}
             </div>
             <div className="p-3 overflow-y-auto flex-1 font-mono text-xs flex flex-col gap-1.5">
               {agentLogs.length === 0 && !isProcessing && (
@@ -354,6 +486,7 @@ export default function App({ session, onNavigate }) {
                     {log.message || (log.status === 'done' ? 'Done.' : '…')}
                   </span>
                   {log.status === 'done' && <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0 mt-0.5 ml-auto" />}
+                  {log.status === 'error' && <XCircle className="w-3 h-3 text-red-500 shrink-0 mt-0.5 ml-auto" />}
                 </div>
               ))}
               <div ref={logsEndRef} />
@@ -366,19 +499,15 @@ export default function App({ session, onNavigate }) {
 
           {/* Tabs */}
           <div className="flex border-b border-zinc-100 bg-zinc-50/50">
-            {[
-              { id: 'grants',    icon: Search,      label: 'Matched Grants',   count: grants?.length },
-              { id: 'readiness', icon: AlertCircle, label: 'Eligibility Check', count: readiness?.length },
-              { id: 'draft',     icon: FileText,    label: 'Drafted Proposal' },
-            ].map(tab => (
+            {tabs.map(tab => (
               <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 flex items-center justify-center gap-2 py-3.5 px-4 text-sm font-medium transition-all border-b-2 ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-3.5 px-2 text-xs font-medium transition-all border-b-2 ${
                   activeTab === tab.id
                     ? 'border-blue-600 text-blue-700 bg-white'
                     : 'border-transparent text-zinc-400 hover:text-zinc-600 hover:bg-white/60'
                 }`}>
-                <tab.icon className="w-4 h-4" />
-                {tab.label}
+                <tab.icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{tab.label}</span>
                 {tab.count != null && (
                   <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${activeTab === tab.id ? 'bg-blue-100 text-blue-700' : 'bg-zinc-200 text-zinc-500'}`}>
                     {tab.count}
@@ -390,6 +519,24 @@ export default function App({ session, onNavigate }) {
 
           <div className="p-7 flex-1 overflow-y-auto">
 
+            {/* ── Error Banner ── */}
+            {pipelineError && !isProcessing && !isReassessing && (
+              <div className="mb-5 bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3">
+                <XCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold text-red-800">{pipelineError.agent} encountered an error</p>
+                  <p className="text-xs text-red-700 mt-0.5 leading-relaxed">{pipelineError.message}</p>
+                </div>
+                <button
+                  onClick={handleRetry}
+                  disabled={!isFormValid}
+                  className="shrink-0 flex items-center gap-1.5 text-xs font-semibold text-red-700 bg-red-100 hover:bg-red-200 border border-red-200 px-3 py-1.5 rounded-lg transition-all disabled:opacity-40"
+                >
+                  <RefreshCw className="w-3 h-3" /> Retry
+                </button>
+              </div>
+            )}
+
             {/* TAB 1: GRANTS */}
             {activeTab === 'grants' && (
               <div className="space-y-4">
@@ -398,7 +545,7 @@ export default function App({ session, onNavigate }) {
                     {[1,2,3].map(i => <div key={i} className="h-36 bg-zinc-100 rounded-xl" />)}
                   </div>
                 )}
-                {!isProcessing && !grants && (
+                {!isProcessing && !grants && !pipelineError && (
                   <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
                     <Search className="w-10 h-10" />
                     <p className="text-sm text-zinc-400">Fill in your profile and run the pipeline to discover grants.</p>
@@ -410,9 +557,7 @@ export default function App({ session, onNavigate }) {
                     <div className="p-5">
                       <div className="flex justify-between items-start gap-3 mb-3">
                         <div className="flex items-start gap-3">
-                          <span className="w-6 h-6 rounded-full bg-zinc-100 text-zinc-500 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
-                            {idx + 1}
-                          </span>
+                          <span className="w-6 h-6 rounded-full bg-zinc-100 text-zinc-500 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">{idx + 1}</span>
                           <div>
                             <h3 className="font-bold text-zinc-900 group-hover:text-blue-700 transition-colors leading-snug">{grant.name}</h3>
                             <p className="text-zinc-400 text-xs mt-0.5">{grant.funder} · <span className="capitalize">{grant.grant_type?.replace('_', ' ')}</span></p>
@@ -441,7 +586,113 @@ export default function App({ session, onNavigate }) {
               </div>
             )}
 
-            {/* TAB 2: READINESS */}
+            {/* TAB 2: DOCUMENT CHECKLIST */}
+            {activeTab === 'documents' && (
+              <div className="max-w-2xl mx-auto space-y-6">
+                {!docChecklist ? (
+                  <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
+                    {isProcessing
+                      ? <><Loader2 className="w-8 h-8 animate-spin text-purple-400" /><p className="text-sm text-zinc-400">Building your document checklist...</p></>
+                      : <><ClipboardList className="w-10 h-10" /><p className="text-sm text-zinc-400">Run the pipeline to get your personalized document checklist.</p></>
+                    }
+                  </div>
+                ) : (
+                  <>
+                    <div className="bg-purple-50 border border-purple-100 rounded-xl p-4 flex items-start gap-3">
+                      <ClipboardList className="w-4 h-4 text-purple-500 shrink-0 mt-0.5" />
+                      <p className="text-sm text-purple-900 leading-relaxed">{docChecklist.org_summary}</p>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs text-zinc-400">Check off the documents you currently have, then re-assess eligibility.</p>
+                      {confirmedDocs.length > 0 && (
+                        <span className="text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 px-2.5 py-1 rounded-full">
+                          {confirmedDocs.length} confirmed
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Required Documents */}
+                    {docChecklist.required_documents?.length > 0 && (
+                      <div>
+                        <div className="flex items-center gap-2 mb-3">
+                          <h3 className="text-sm font-bold text-zinc-900">Required Documents</h3>
+                          <span className="text-[10px] font-semibold bg-red-50 text-red-600 border border-red-100 px-2 py-0.5 rounded-full uppercase tracking-wide">Needed for most grants</span>
+                        </div>
+                        <div className="space-y-2">
+                          {[...docChecklist.required_documents].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)).map(doc => {
+                            const checked = confirmedDocs.includes(doc.name);
+                            return (
+                              <button key={doc.name} type="button" onClick={() => toggleDoc(doc.name)}
+                                className={`w-full text-left flex items-start gap-3 p-3.5 rounded-xl border transition-all ${checked ? 'bg-emerald-50 border-emerald-200 shadow-sm' : 'bg-white border-zinc-200 hover:border-zinc-300'}`}>
+                                <div className="shrink-0 mt-0.5">
+                                  {checked ? <CheckSquare className="w-4 h-4 text-emerald-600" /> : <Square className="w-4 h-4 text-zinc-300" />}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-[10px] font-bold text-zinc-400">#{doc.rank}</span>
+                                    <p className={`text-sm font-semibold leading-snug ${checked ? 'text-emerald-800' : 'text-zinc-800'}`}>{doc.name}</p>
+                                  </div>
+                                  <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">{doc.description}</p>
+                                  <p className="text-[11px] text-zinc-400 mt-1 italic">{doc.reason}</p>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Suggested Documents */}
+                    {docChecklist.suggested_documents?.length > 0 && (
+                      <div>
+                        <div className="flex items-center gap-2 mb-3">
+                          <h3 className="text-sm font-bold text-zinc-900">Suggested Documents</h3>
+                          <span className="text-[10px] font-semibold bg-amber-50 text-amber-600 border border-amber-100 px-2 py-0.5 rounded-full uppercase tracking-wide">Some grants require these</span>
+                        </div>
+                        <div className="space-y-2">
+                          {[...docChecklist.suggested_documents].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)).map(doc => {
+                            const checked = confirmedDocs.includes(doc.name);
+                            return (
+                              <button key={doc.name} type="button" onClick={() => toggleDoc(doc.name)}
+                                className={`w-full text-left flex items-start gap-3 p-3.5 rounded-xl border transition-all ${checked ? 'bg-blue-50 border-blue-200 shadow-sm' : 'bg-white border-zinc-200 hover:border-zinc-300'}`}>
+                                <div className="shrink-0 mt-0.5">
+                                  {checked ? <CheckSquare className="w-4 h-4 text-blue-600" /> : <Square className="w-4 h-4 text-zinc-300" />}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-[10px] font-bold text-zinc-400">#{doc.rank}</span>
+                                    <p className={`text-sm font-semibold leading-snug ${checked ? 'text-blue-800' : 'text-zinc-800'}`}>{doc.name}</p>
+                                  </div>
+                                  <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">{doc.description}</p>
+                                  <p className="text-[11px] text-zinc-400 mt-1 italic">{doc.reason}</p>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Re-assess button */}
+                    <div className="pt-2 border-t border-zinc-100">
+                      <button type="button" onClick={handleReassess}
+                        disabled={isReassessing || confirmedDocs.length === 0 || !grants || isProcessing}
+                        className="w-full bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-600 text-white font-semibold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-purple-500/20">
+                        {isReassessing
+                          ? <><Loader2 className="w-4 h-4 animate-spin" /> Re-assessing eligibility...</>
+                          : <><RefreshCw className="w-4 h-4" /> Re-assess Eligibility ({confirmedDocs.length} doc{confirmedDocs.length !== 1 ? 's' : ''} confirmed)</>
+                        }
+                      </button>
+                      {confirmedDocs.length === 0 && <p className="text-center text-[11px] text-zinc-400 mt-2">Check off the documents you have to re-assess</p>}
+                      {!grants && docChecklist && <p className="text-center text-[11px] text-zinc-400 mt-2">Waiting for grants to finish loading...</p>}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: READINESS */}
             {activeTab === 'readiness' && (
               <div className="max-w-2xl mx-auto space-y-5">
                 {!readiness ? (
@@ -449,49 +700,71 @@ export default function App({ session, onNavigate }) {
                     {isProcessing ? <Loader2 className="w-8 h-8 animate-spin text-blue-400" /> : <AlertCircle className="w-10 h-10" />}
                     <p className="text-sm text-zinc-400">{isProcessing ? 'Checking eligibility for each grant…' : 'Awaiting eligibility results.'}</p>
                   </div>
-                ) : readiness.map((r, idx) => (
-                  <div key={idx} className="border border-zinc-200 rounded-xl overflow-hidden shadow-sm">
-                    <div className={`h-1 ${r.eligibility === 'likely_eligible' ? 'bg-emerald-400' : r.eligibility === 'maybe' ? 'bg-amber-400' : 'bg-red-400'}`} />
-                    <div className="px-5 py-4 bg-zinc-50/60 border-b border-zinc-100 flex items-center justify-between gap-3">
-                      <h3 className="font-semibold text-zinc-900 text-sm leading-snug">{r.grant}</h3>
-                      <span className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${r.eligibility === 'likely_eligible' ? 'bg-emerald-100 text-emerald-700' : r.eligibility === 'maybe' ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>
-                        {r.eligibility === 'likely_eligible' ? 'Likely Eligible' : r.eligibility === 'maybe' ? 'Maybe' : 'Not Eligible'}
-                      </span>
-                    </div>
-                    <div className="p-5 space-y-4">
-                      <div>
-                        <div className="flex justify-between text-xs mb-1.5">
-                          <span className="text-zinc-400 font-medium">Readiness score</span>
-                          <span className="font-bold text-zinc-900">{r.readiness_score} / 100</span>
+                ) : (
+                  <>
+                    {isReassessing && (
+                      <div className="bg-purple-50 border border-purple-100 rounded-xl p-3 flex items-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 text-purple-500 animate-spin shrink-0" />
+                        <p className="text-xs text-purple-800">Re-assessing with your confirmed documents...</p>
+                      </div>
+                    )}
+                    {readiness.map((r, idx) => (
+                      <div key={idx} className="border border-zinc-200 rounded-xl overflow-hidden shadow-sm">
+                        <div className={`h-1 ${r.eligibility === 'likely_eligible' ? 'bg-emerald-400' : r.eligibility === 'maybe' ? 'bg-amber-400' : 'bg-red-400'}`} />
+                        <div className="px-5 py-4 bg-zinc-50/60 border-b border-zinc-100 flex items-center justify-between gap-3">
+                          <h3 className="font-semibold text-zinc-900 text-sm leading-snug">{r.grant}</h3>
+                          <span className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${r.eligibility === 'likely_eligible' ? 'bg-emerald-100 text-emerald-700' : r.eligibility === 'maybe' ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>
+                            {r.eligibility === 'likely_eligible' ? 'Likely Eligible' : r.eligibility === 'maybe' ? 'Maybe' : 'Not Eligible'}
+                          </span>
                         </div>
-                        <div className="w-full bg-zinc-100 rounded-full h-2 overflow-hidden">
-                          <div className={`h-full rounded-full transition-all duration-700 ${r.readiness_score > 75 ? 'bg-emerald-500' : r.readiness_score > 40 ? 'bg-amber-400' : 'bg-red-400'}`} style={{ width: `${r.readiness_score}%` }} />
+                        <div className="p-5 space-y-4">
+                          <div>
+                            <div className="flex justify-between text-xs mb-1.5">
+                              <span className="text-zinc-400 font-medium">Readiness score</span>
+                              <span className="font-bold text-zinc-900">{r.readiness_score} / 100</span>
+                            </div>
+                            <div className="w-full bg-zinc-100 rounded-full h-2 overflow-hidden">
+                              <div className={`h-full rounded-full transition-all duration-700 ${r.readiness_score > 75 ? 'bg-emerald-500' : r.readiness_score > 40 ? 'bg-amber-400' : 'bg-red-400'}`} style={{ width: `${r.readiness_score}%` }} />
+                            </div>
+                          </div>
+                          <p className="text-sm text-zinc-600 leading-relaxed">{r.verdict}</p>
+                          {r.hard_blockers?.length > 0 && (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 mb-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Hard Blockers</p>
+                              <div className="space-y-1.5">{r.hard_blockers.map((b, i) => <div key={i} className="text-xs bg-red-50 text-red-800 px-3 py-2 rounded-lg border border-red-100 leading-relaxed">{b}</div>)}</div>
+                            </div>
+                          )}
+                          {r.soft_blockers?.length > 0 && (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Soft Blockers</p>
+                              <div className="space-y-1.5">{r.soft_blockers.map((b, i) => <div key={i} className="text-xs bg-amber-50 text-amber-800 px-3 py-2 rounded-lg border border-amber-100 leading-relaxed">{b}</div>)}</div>
+                            </div>
+                          )}
+                          {r.missing_documents?.length > 0 && (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400 mb-2 flex items-center gap-1"><FileText className="w-3 h-3" /> Missing Documents</p>
+                              <div className="space-y-1.5">
+                                {r.missing_documents.map((d, i) => (
+                                  <div key={i} className="text-xs bg-zinc-50 text-zinc-700 px-3 py-2 rounded-lg border border-zinc-200 flex items-center gap-2">
+                                    <Square className="w-3 h-3 text-zinc-300 shrink-0" />{d}
+                                  </div>
+                                ))}
+                              </div>
+                              <button type="button" onClick={() => setActiveTab('documents')}
+                                className="mt-3 text-xs text-purple-600 hover:text-purple-800 font-medium flex items-center gap-1">
+                                <ClipboardList className="w-3 h-3" /> Confirm these in Document Checklist
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <p className="text-sm text-zinc-600 leading-relaxed">{r.verdict}</p>
-                      {r.hard_blockers?.length > 0 && (
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 mb-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Hard Blockers</p>
-                          <div className="space-y-1.5">
-                            {r.hard_blockers.map((b, i) => <div key={i} className="text-xs bg-red-50 text-red-800 px-3 py-2 rounded-lg border border-red-100 leading-relaxed">{b}</div>)}
-                          </div>
-                        </div>
-                      )}
-                      {r.soft_blockers?.length > 0 && (
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Soft Blockers</p>
-                          <div className="space-y-1.5">
-                            {r.soft_blockers.map((b, i) => <div key={i} className="text-xs bg-amber-50 text-amber-800 px-3 py-2 rounded-lg border border-amber-100 leading-relaxed">{b}</div>)}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                    ))}
+                  </>
+                )}
               </div>
             )}
 
-            {/* TAB 3: DRAFT */}
+            {/* TAB 4: DRAFT */}
             {activeTab === 'draft' && (
               <div>
                 {draftSections.length === 0 ? (
@@ -507,11 +780,18 @@ export default function App({ session, onNavigate }) {
                         <Copy className="w-3.5 h-3.5" /> Copy all
                       </button>
                     </div>
-                    {draftSections.map((section, idx) => (
-                      <div key={idx} className="animate-in fade-in duration-500" dangerouslySetInnerHTML={{ __html: renderMarkdown(section) }} />
-                    ))}
+                    <div className="space-y-8">
+                      {draftSections.map((section, idx) => (
+                        <div key={idx} className="animate-in fade-in duration-500">
+                          <h3 className="text-base font-bold text-zinc-900 mb-3 pb-2 border-b border-zinc-100">
+                            {section.title}
+                          </h3>
+                          <div dangerouslySetInnerHTML={{ __html: renderSectionBody(section.content) }} />
+                        </div>
+                      ))}
+                    </div>
                     {isProcessing && (
-                      <div className="flex gap-1 text-blue-400 mt-4">
+                      <div className="flex gap-1 text-blue-400 mt-6">
                         <span className="animate-bounce text-lg">·</span>
                         <span className="animate-bounce text-lg" style={{animationDelay:'0.15s'}}>·</span>
                         <span className="animate-bounce text-lg" style={{animationDelay:'0.3s'}}>·</span>
@@ -521,6 +801,7 @@ export default function App({ session, onNavigate }) {
                 )}
               </div>
             )}
+
           </div>
         </div>
       </main>
