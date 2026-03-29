@@ -1,0 +1,14 @@
+# Environment variables (never commit these)
+.env
+backend/.env
+
+# Python
+__pycache__/
+*.pyc
+backend/venv/
+
+# Node
+frontend/node_modules/
+
+# Google Cloud SDK
+google-cloud-sdk/
