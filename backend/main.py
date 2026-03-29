@@ -1,141 +1,154 @@
-import asyncio
-import json
-import uuid
-import httpx
-from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from dotenv import load_dotenv
+import httpx
+import json
+import os
+
+import orchestrator
+from models import MatchResponse
+
+load_dotenv()
 
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-JOBS = {}
+# ── Legacy model config (used by /api/chat and /api/gemini below) ─────────────
 
+K2_API_URL = "https://api.k2think.ai/v1/chat/completions"
+K2_API_KEY = os.getenv("K2_API_KEY")
+K2_MODEL = "MBZUAI-IFM/K2-Think-v2"
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+
+
+class UserRequest(BaseModel):
+    message: str
+
+# Frontend sends "description" — match what the frontend developer set up
 class MatchRequest(BaseModel):
     description: str
 
-@app.post("/api/match")
-async def start_match_job(request: MatchRequest):
-    job_id = str(uuid.uuid4())
-    JOBS[job_id] = request.description
-    return {"job_id": job_id}
+
+# ── Health check ──────────────────────────────────────────────────────────────
+
+@app.get("/")
+def read_root():
+    return {"status": "Backend is alive!"}
+
+
+# ── Agent pipeline endpoints ──────────────────────────────────────────────────
+
+@app.post("/api/match", response_model=MatchResponse)
+async def start_pipeline(request: MatchRequest, background_tasks: BackgroundTasks):
+    """
+    Accepts user's project description, kicks off the 4-agent pipeline,
+    and returns a job_id to connect to /api/stream/{job_id}.
+    """
+    job_id = orchestrator.create_job()
+    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.description)
+    return MatchResponse(job_id=job_id)
+
 
 @app.get("/api/stream/{job_id}")
-async def stream_agent_workflow(job_id: str):
-    user_description = JOBS.get(job_id, "")
-    
-    def make_event(data_dict):
-        return f"data: {json.dumps(data_dict)}\n\n"
+async def stream_pipeline(job_id: str):
+    """
+    SSE stream for a running pipeline job. Connect immediately after /api/match.
+    Emits agent thought logs and final results until pipeline is done.
+    """
+    if job_id not in orchestrator.job_store:
+        raise HTTPException(status_code=404, detail="Job not found")
 
-    async def event_generator():
-        yield make_event({'agent': 'Grant Finder', 'status': 'thinking', 'message': 'Querying Grants.gov and NSF databases...'})
-        
-        real_grants = []
-        
-        # Extract keywords from user input
-        words = user_description.replace(",", "").replace(".", "").split()
-        meaningful_words = [w for w in words if len(w) > 3]
-        search_term = " ".join(meaningful_words[:2]) if meaningful_words else "technology"
-        
-        # --- API 1: GRANTS.GOV ---
-        try:
-            async with httpx.AsyncClient(timeout=15) as http:
-                # CRITICAL: This header tricks the government firewall into thinking we are Google Chrome!
-                headers = {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                    "Accept": "application/json",
-                    "Content-Type": "application/json"
-                }
-                payload = {
-                    "keyword": search_term, 
-                    "oppStatuses": "forecasted|posted",
-                    "rows": 10
-                }
-                resp = await http.post("https://api.grants.gov/v1/api/search2", json=payload, headers=headers)
-                
-                if resp.status_code == 200:
-                    hits = resp.json().get("data", {}).get("hits", [])
-                    for h in hits:
-                        amount_text = "Variable"
-                        if h.get('awardFloor') or h.get('awardCeiling'):
-                            amount_text = f"${h.get('awardFloor', 0):,} - ${h.get('awardCeiling', 0):,}"
-                            
-                        real_grants.append({
-                            "name": h.get("title", "Federal Grant").title(),
-                            "funder": h.get("agencyName", "Grants.gov"),
-                            "type": "federal",
-                            "amount": amount_text,
-                            "deadline": h.get("closeDate", "See listing"),
-                            "fit_score": 95,
-                            "fit_reason": f"Matched via Grants.gov keyword: '{search_term}'"
-                        })
-        except Exception as e:
-            print(f"Grants.gov error: {e}")
+    return StreamingResponse(
+        orchestrator.stream_events(job_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
-        # --- API 2: NATIONAL SCIENCE FOUNDATION (NSF) ---
-        try:
-            async with httpx.AsyncClient(timeout=15) as http:
-                # The NSF API is super friendly to developers and doesn't block bots as aggressively
-                nsf_url = f"https://api.nsf.gov/services/v1/awards.json?keyword={search_term}&printFields=title,awardeeName,estimatedTotalAmt,startDate"
-                resp = await http.get(nsf_url)
-                
-                if resp.status_code == 200:
-                    nsf_hits = resp.json().get("response", {}).get("award", [])
-                    # Just grab the first 10 so we don't overwhelm the UI
-                    for h in nsf_hits[:10]:
-                        real_grants.append({
-                            "name": h.get("title", "NSF Research Grant").title(),
-                            "funder": "National Science Foundation",
-                            "type": "federal",
-                            "amount": f"${int(h.get('estimatedTotalAmt', 0)):,}",
-                            "deadline": h.get("startDate", "Rolling"),
-                            "fit_score": 88,
-                            "fit_reason": f"Matched via NSF Open Data for: '{search_term}'"
-                        })
-        except Exception as e:
-            print(f"NSF API error: {e}")
-            
-        # Final safety check: if BOTH government APIs fail, we show a clear error, not a fake grant.
-        if not real_grants:
-            real_grants = [{
-                "name": "API Connection Failed - No Data Found",
-                "funder": "System Error",
-                "type": "error",
-                "amount": "$0",
-                "deadline": "N/A",
-                "fit_score": 0,
-                "fit_reason": f"Both government firewalls blocked the request for '{search_term}'. Check your terminal logs for the exact error."
-            }]
 
-        yield make_event({'agent': 'Grant Finder', 'status': 'done', 'result': real_grants})
-        await asyncio.sleep(1)
+# ── Legacy direct-model endpoints (kept for testing) ─────────────────────────
 
-        # TAB 2 & 3: Mock Data (AI will replace this later)
-        yield make_event({'agent': 'Readiness Checker', 'status': 'thinking', 'message': 'Checking basic eligibility...'})
-        await asyncio.sleep(1.5)
-        mock_readiness = {
-            "readiness_score": 70,
-            "verdict": "Needs Work",
-            "eligibility": "likely_eligible",
-            "blockers": ["Requires 501(c)(3) status verification.", "Needs detailed project budget."]
-        }
-        yield make_event({'agent': 'Readiness Checker', 'status': 'done', 'result': mock_readiness})
-        await asyncio.sleep(1)
+@app.post("/api/chat")
+async def chat_with_agent(request: UserRequest):
+    payload = {
+        "model": K2_MODEL,
+        "messages": [{"role": "user", "content": request.message}],
+        "stream": False,
+    }
+    headers = {
+        "Authorization": f"Bearer {K2_API_KEY}",
+        "Content-Type": "application/json",
+    }
 
-        yield make_event({'agent': 'Grant Writer', 'status': 'thinking', 'message': 'Drafting Project Summary...'})
-        await asyncio.sleep(1.5)
-        yield make_event({'agent': 'Grant Writer', 'status': 'done', 'result': f"**Project Summary (DRAFT)**\nThis proposal requests funding for: *{user_description}*. This project aims to deliver measurable impact to the target community through strategic resource allocation."})
-        
-        yield make_event({'agent': 'Grant Writer', 'status': 'thinking', 'message': 'Drafting Problem Statement...'})
-        await asyncio.sleep(1.5)
-        yield make_event({'agent': 'Grant Writer', 'status': 'done', 'result': "**Problem Statement (DRAFT)**\nThere is a critical gap in services related to this initiative. By securing this grant, we can implement sustainable solutions that address these core challenges."})
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post(K2_API_URL, json=payload, headers=headers)
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code, detail=response.text)
+
+    data = response.json()
+    reply = data["choices"][0]["message"]["content"]
+    return {"reply": reply}
+
+
+@app.post("/api/chat/stream")
+async def chat_with_agent_stream(request: UserRequest):
+    payload = {
+        "model": K2_MODEL,
+        "messages": [{"role": "user", "content": request.message}],
+        "stream": True,
+    }
+    headers = {
+        "Authorization": f"Bearer {K2_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    async def generate():
+        async with httpx.AsyncClient(timeout=60) as client:
+            async with client.stream("POST", K2_API_URL, json=payload, headers=headers) as response:
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        chunk = line[6:]
+                        if chunk == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(chunk)
+                            delta = data["choices"][0]["delta"].get("content", "")
+                            if delta:
+                                yield f"data: {json.dumps({'delta': delta})}\n\n"
+                        except (json.JSONDecodeError, KeyError):
+                            continue
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@app.post("/api/gemini")
+async def chat_with_gemini(request: UserRequest):
+    url = f"{GEMINI_API_URL}?key={GEMINI_API_KEY}"
+    payload = {
+        "contents": [{"parts": [{"text": request.message}]}]
+    }
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post(url, json=payload)
+
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code, detail=response.text)
+
+    data = response.json()
+    reply = data["candidates"][0]["content"]["parts"][0]["text"]
+    return {"reply": reply}
