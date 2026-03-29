@@ -1,6 +1,6 @@
-# Grain
+# GrantMatch.AI
 
-> AI-powered hyper-local grant matching for nonprofits and startups — built at YHack 2025.
+> AI-powered hyper-local grant matching for nonprofits and startups — built at YHack 2026.
 
 Grain takes a plain-English description of your organization and runs it through a 5-agent AI pipeline that finds real, location-specific grants, checks your eligibility, and drafts a complete grant application — all streamed live to the browser.
 
@@ -12,7 +12,7 @@ Grain takes a plain-English description of your organization and runs it through
 
 Small nonprofits and early-stage startups leave millions in grant funding on the table every year — not because they're ineligible, but because finding the right grants and writing tailored applications is time-consuming and hard to navigate without dedicated staff or a grant writer.
 
-Grain automates the entire discovery-to-draft pipeline in under two minutes.
+GrantMatch.AI automates the entire discovery-to-draft pipeline in under two minutes.
 
 ---
 
@@ -26,7 +26,7 @@ Grain automates the entire discovery-to-draft pipeline in under two minutes.
 
 ## How It Works
 
-Grain runs five AI agents in sequence. Each agent streams status updates to the frontend in real time via Server-Sent Events.
+GrantMatch.AI runs five AI agents in sequence. Each agent streams status updates to the frontend in real time via Server-Sent Events.
 
 ```
 User describes their project
@@ -226,4 +226,4 @@ python smoke_test.py --http
 - [MBZUAI](https://mbzuai.ac.ae/) for the K2-Think-v2 reasoning model
 - [Google Gemini](https://deepmind.google/technologies/gemini/) for 2.5 Flash with Google Search grounding
 - [Supabase](https://supabase.com/) for auth and database
-- YHack 2025 organizers and mentors
+- YHack 2026 organizers and mentors
