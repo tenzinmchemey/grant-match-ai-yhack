@@ -31,8 +31,8 @@ class GrantObject(BaseModel):
     eligible_cities: list[str]
     requirements: str
     required_documents: list[str]
-    c501c3_required: bool
-    ein_required: bool
+    c501c3_required: bool | None = None
+    ein_required: bool | None = None
     status: str                      # "active" | "inactive"
     fit_score: int                   # 0–100
     fit_reason: str

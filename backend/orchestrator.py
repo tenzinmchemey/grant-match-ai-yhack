@@ -2,7 +2,7 @@
 Orchestrator: runs the 4-agent pipeline and manages per-job SSE event queues.
 
 Job lifecycle:
-  1. main.py creates a queue via register_job(job_id) before starting the background task
+  1. main.py creates a queue via create_job() before starting the background task
   2. run_pipeline() runs agents sequentially, calling emit() after each step
   3. stream_events() reads from the queue and yields to the SSE endpoint
   4. A None sentinel signals the stream is finished
@@ -29,18 +29,126 @@ async def _emit(job_id: str, event: SSEEvent) -> None:
     await job_store[job_id].put(event)
 
 
+def _make_sync_emit(job_id: str, loop: asyncio.AbstractEventLoop):
+    """
+    Returns a synchronous emit adapter for Aadi's agents (agents 1 & 2).
+
+    Aadi's agents call emit(agent_name, status, message) with 3 positional args.
+    Our SSE system expects emit(SSEEvent). This adapter bridges the two.
+    asyncio.run_coroutine_threadsafe is used because Aadi's agents run in a
+    thread (via asyncio.to_thread) and cannot directly await coroutines.
+    """
+    def sync_emit(agent_name: str, status: str, message: str):
+        event = SSEEvent(agent=agent_name, status=status, message=message)
+        asyncio.run_coroutine_threadsafe(
+            job_store[job_id].put(event), loop
+        )
+    return sync_emit
+
+
+def _normalize_grant(raw: dict) -> dict:
+    """
+    Translate Aadi's grant dict field names to our GrantObject schema.
+
+    Aadi's schema        → Our GrantObject schema
+    organization         → funder
+    funder_type          → grant_type
+    link                 → url
+    eligibility_summary  → requirements
+    reasoning            → fit_reason (fallback)
+    """
+    return {
+        "id": _slugify(raw.get("name", "unknown")),
+        "name": raw.get("name", "Unknown Grant"),
+        "funder": raw.get("organization") or raw.get("funder", "Unknown"),
+        "amount_min": raw.get("amount_min") or 0,
+        "amount_max": raw.get("amount_max") or 0,
+        "amount_text": _format_amount(raw.get("amount_min"), raw.get("amount_max")),
+        "deadline": raw.get("deadline"),
+        "url": raw.get("link") or raw.get("url", ""),
+        "grant_type": _normalize_grant_type(raw.get("funder_type") or raw.get("grant_type", "other")),
+        "org_types": raw.get("org_types") or [],
+        "industry_tags": raw.get("industry_tags") or [],
+        "eligible_states": raw.get("eligible_states") or [],
+        "eligible_cities": raw.get("eligible_cities") or [],
+        "requirements": raw.get("eligibility_summary") or raw.get("requirements", ""),
+        "required_documents": raw.get("requirements") if isinstance(raw.get("requirements"), list) else [],
+        "c501c3_required": raw.get("c501c3_required"),
+        "ein_required": raw.get("ein_required"),
+        "status": "active" if raw.get("deadline_status") != "closed" else "inactive",
+        "fit_score": int(raw.get("fit_score") or 0),
+        "fit_reason": raw.get("fit_reason") or raw.get("reasoning", ""),
+    }
+
+
+def _normalize_profile(raw: dict) -> dict:
+    """
+    Aadi's profile has extra fields (funding_purpose, demographics_served, etc.)
+    and slightly different org_stage values. Map to our UserProfile schema.
+    """
+    org_stage_map = {
+        "idea": "pre-launch",
+        "pre-launch": "pre-launch",
+        "early-stage": "early",
+        "established": "established",
+    }
+    return {
+        "project_name": raw.get("project_name") or "Unnamed Project",
+        "org_type": raw.get("org_type") or "nonprofit",
+        "org_stage": org_stage_map.get(raw.get("org_stage", ""), raw.get("org_stage", "pre-launch")),
+        "location": raw.get("location") or {},
+        "mission": raw.get("mission") or "",
+        "industry_tags": raw.get("industry_tags") or [],
+        "funding_goal": float(raw.get("funding_goal") or 0),
+        "certifications": raw.get("certifications") or [],
+        "missing_flags": raw.get("missing_flags") or [],
+    }
+
+
+def _slugify(name: str) -> str:
+    return name.lower().replace(" ", "-").replace("/", "-")[:50]
+
+
+def _format_amount(mn, mx) -> str:
+    if mn and mx:
+        return f"${mn:,}–${mx:,}"
+    if mx:
+        return f"Up to ${mx:,}"
+    if mn:
+        return f"From ${mn:,}"
+    return "Amount not specified"
+
+
+def _normalize_grant_type(raw: str) -> str:
+    mapping = {
+        "local_foundation": "local_foundation",
+        "state_foundation": "state",
+        "national_foundation": "local_foundation",
+        "federal_government": "federal",
+        "state_government": "state",
+        "corporate": "corporate",
+        "regional_foundation": "local_foundation",
+    }
+    return mapping.get(raw.lower(), "local_foundation")
+
+
 async def run_pipeline(job_id: str, user_text: str) -> None:
+    loop = asyncio.get_running_loop()
+    sync_emit = _make_sync_emit(job_id, loop)
+
     async def emit(event: SSEEvent):
         await _emit(job_id, event)
 
     try:
-        # Agent 1 — parse user text into structured profile (Aadi's implementation)
-        profile_dict = parse_profile(user_text, emit)
-        profile = UserProfile(**profile_dict)
+        # Agent 1 — parse user text into structured profile
+        # Wrapped in to_thread because parse_profile is synchronous + makes blocking network calls
+        profile_dict = await asyncio.to_thread(parse_profile, user_text, sync_emit)
+        profile = UserProfile(**_normalize_profile(profile_dict))
 
-        # Agent 2 — find matching grants (Aadi's implementation)
-        grants_dicts = find_grants(profile_dict, emit)
-        grants = [GrantObject(**g) for g in grants_dicts]
+        # Agent 2 — find matching grants
+        # Wrapped in to_thread for the same reason
+        grants_dicts = await asyncio.to_thread(find_grants, profile_dict, sync_emit)
+        grants = [GrantObject(**_normalize_grant(g)) for g in grants_dicts]
 
         if not grants:
             await emit(SSEEvent(
@@ -67,7 +175,6 @@ async def run_pipeline(job_id: str, user_text: str) -> None:
         await agent4_writer.run(profile, top_grant, top_readiness, emit)
 
     except Exception as e:
-        # Emit the error over SSE so frontend gets a clean termination, never hangs
         agent_name = _infer_agent_from_error(e)
         await emit(SSEEvent(
             agent=agent_name,
@@ -75,7 +182,6 @@ async def run_pipeline(job_id: str, user_text: str) -> None:
             message=str(e),
         ))
     finally:
-        # Sentinel — tells stream_events() to stop yielding
         await job_store[job_id].put(None)
 
 
@@ -91,13 +197,12 @@ async def stream_events(job_id: str):
     try:
         while True:
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=120)
+                event = await asyncio.wait_for(queue.get(), timeout=180)
             except asyncio.TimeoutError:
                 yield f"data: {json.dumps({'agent': 'pipeline', 'status': 'error', 'message': 'Pipeline timed out'})}\n\n"
                 break
 
             if event is None:
-                # Pipeline finished
                 yield f"data: {json.dumps({'agent': 'pipeline', 'status': 'done'})}\n\n"
                 break
 
@@ -108,12 +213,12 @@ async def stream_events(job_id: str):
 
 def _infer_agent_from_error(e: Exception) -> str:
     msg = str(e).lower()
-    if "agent 3" in msg or "readiness" in msg:
+    if "readiness" in msg:
         return "Readiness Checker"
-    if "agent 4" in msg or "writer" in msg:
+    if "writer" in msg or "grant writer" in msg:
         return "Grant Writer"
-    if "agent 2" in msg or "finder" in msg:
+    if "grant finder" in msg or "find_grants" in msg:
         return "Grant Finder"
-    if "agent 1" in msg or "parser" in msg:
+    if "profile" in msg or "parse_profile" in msg:
         return "Profile Parser"
     return "pipeline"

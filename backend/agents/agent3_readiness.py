@@ -23,8 +23,8 @@ def _build_prompt(profile: UserProfile, grant: GrantObject) -> str:
 - Eligible org types: {", ".join(grant.org_types)}
 - Eligible states: {", ".join(grant.eligible_states) if grant.eligible_states else "nationwide"}
 - Eligible cities: {", ".join(grant.eligible_cities) if grant.eligible_cities else "any"}
-- 501(c)(3) required: {grant.c501c3_required}
-- EIN required: {grant.ein_required}
+- 501(c)(3) required: {"Yes" if grant.c501c3_required is True else "No" if grant.c501c3_required is False else "Unknown — treat as soft blocker if org_stage is pre-launch or early"}
+- EIN required: {"Yes" if grant.ein_required is True else "No" if grant.ein_required is False else "Unknown — treat as soft blocker"}
 - Required documents: {", ".join(grant.required_documents)}
 - Requirements text: {grant.requirements}
 
