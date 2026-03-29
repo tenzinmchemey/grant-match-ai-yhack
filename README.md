@@ -2,7 +2,7 @@
 
 > AI-powered hyper-local grant matching for nonprofits and startups — built at YHack 2026.
 
-Grain takes a plain-English description of your organization and runs it through a 5-agent AI pipeline that finds real, location-specific grants, checks your eligibility, and drafts a complete grant application — all streamed live to the browser.
+GrantMatch.AI takes a plain-English description of your organization and runs it through a 5-agent AI pipeline that finds real, location-specific grants, checks your eligibility, and drafts a complete grant application — all streamed live to the browser.
 
 **Tracks:** Personal AI Agents · Societal Impact
 
@@ -87,7 +87,7 @@ User describes their project
 ## Project Structure
 
 ```
-grain/
+GrantMatch.AI/
 ├── backend/
 │   ├── main.py                  # FastAPI app, API routes
 │   ├── orchestrator.py          # Pipeline runner, SSE queue management
