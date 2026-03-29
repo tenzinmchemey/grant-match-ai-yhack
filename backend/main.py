@@ -1,25 +1,148 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from dotenv import load_dotenv
+import httpx
+import json
+import os
 
-# Initialize the app
+import orchestrator
+from models import MatchRequest, MatchResponse
+
+load_dotenv()
+
 app = FastAPI()
 
-# Create a data model for what the frontend will send you
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ── Legacy model config (used by /api/chat and /api/gemini below) ─────────────
+
+K2_API_URL = "https://api.k2think.ai/v1/chat/completions"
+K2_API_KEY = os.getenv("K2_API_KEY")
+K2_MODEL = "MBZUAI-IFM/K2-Think-v2"
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+
 class UserRequest(BaseModel):
     message: str
 
-# 1. A simple health check route
+
+# ── Health check ──────────────────────────────────────────────────────────────
+
 @app.get("/")
 def read_root():
     return {"status": "Backend is alive!"}
 
-# 2. The route your frontend will call to talk to the AI
+
+# ── Agent pipeline endpoints ──────────────────────────────────────────────────
+
+@app.post("/api/match", response_model=MatchResponse)
+async def start_pipeline(request: MatchRequest, background_tasks: BackgroundTasks):
+    """
+    Accepts user's project description, kicks off the 4-agent pipeline,
+    and returns a job_id to poll for SSE events.
+    """
+    job_id = orchestrator.create_job()
+    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.message)
+    return MatchResponse(job_id=job_id)
+
+
+@app.get("/api/stream/{job_id}")
+async def stream_pipeline(job_id: str):
+    """
+    SSE stream for a running pipeline job. Connect immediately after /api/match.
+    Emits agent thought logs and final results until pipeline is done.
+    """
+    if job_id not in orchestrator.job_store:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    return StreamingResponse(
+        orchestrator.stream_events(job_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ── Legacy direct-model endpoints (kept for testing) ─────────────────────────
+
 @app.post("/api/chat")
-def chat_with_agent(request: UserRequest):
-    user_message = request.message
-    
-    # LATER: This is where you will import and call your teammates' AI function
-    # ai_response = my_teammates_ai_function(user_message)
-    
-    # For now, just echo it back so you can test the frontend connection
-    return {"reply": f"AI says: I received '{user_message}'"}
+async def chat_with_agent(request: UserRequest):
+    payload = {
+        "model": K2_MODEL,
+        "messages": [{"role": "user", "content": request.message}],
+        "stream": False,
+    }
+    headers = {
+        "Authorization": f"Bearer {K2_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post(K2_API_URL, json=payload, headers=headers)
+
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code, detail=response.text)
+
+    data = response.json()
+    reply = data["choices"][0]["message"]["content"]
+    return {"reply": reply}
+
+
+@app.post("/api/chat/stream")
+async def chat_with_agent_stream(request: UserRequest):
+    payload = {
+        "model": K2_MODEL,
+        "messages": [{"role": "user", "content": request.message}],
+        "stream": True,
+    }
+    headers = {
+        "Authorization": f"Bearer {K2_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    async def generate():
+        async with httpx.AsyncClient(timeout=60) as client:
+            async with client.stream("POST", K2_API_URL, json=payload, headers=headers) as response:
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        chunk = line[6:]
+                        if chunk == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(chunk)
+                            delta = data["choices"][0]["delta"].get("content", "")
+                            if delta:
+                                yield f"data: {json.dumps({'delta': delta})}\n\n"
+                        except (json.JSONDecodeError, KeyError):
+                            continue
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@app.post("/api/gemini")
+async def chat_with_gemini(request: UserRequest):
+    url = f"{GEMINI_API_URL}?key={GEMINI_API_KEY}"
+    payload = {
+        "contents": [{"parts": [{"text": request.message}]}]
+    }
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post(url, json=payload)
+
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code, detail=response.text)
+
+    data = response.json()
+    reply = data["candidates"][0]["content"]["parts"][0]["text"]
+    return {"reply": reply}
