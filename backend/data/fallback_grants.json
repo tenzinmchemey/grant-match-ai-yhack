@@ -1,0 +1,274 @@
+[
+  {
+    "name": "New Haven Community Foundation — Neighborhood Grants Program",
+    "organization": "New Haven Community Foundation",
+    "funder_type": "local_foundation",
+    "amount_min": 2000,
+    "amount_max": 10000,
+    "deadline": "2025-09-01",
+    "eligibility_summary": "Open to nonprofits and community groups serving New Haven County residents.",
+    "requirements": [
+      "501(c)(3) status or fiscal sponsor",
+      "Project must serve New Haven County residents",
+      "One-page project summary required"
+    ],
+    "link": "https://www.newhavengiving.org/grants",
+    "industry_tags": ["community development", "food security", "education", "social services"]
+  },
+  {
+    "name": "Connecticut Community Foundation — Community Grants",
+    "organization": "Connecticut Community Foundation",
+    "funder_type": "state_foundation",
+    "amount_min": 5000,
+    "amount_max": 25000,
+    "deadline": "2025-10-15",
+    "eligibility_summary": "Nonprofits serving Waterbury and New Haven County; priority to underserved communities.",
+    "requirements": [
+      "501(c)(3) required",
+      "Must serve Waterbury/New Haven County",
+      "Demonstrated community need"
+    ],
+    "link": "https://www.conncf.org/grants",
+    "industry_tags": ["community development", "education", "health", "arts", "environment"]
+  },
+  {
+    "name": "USDA Community Facilities Direct Loan & Grant Program",
+    "organization": "USDA Rural Development",
+    "funder_type": "federal_government",
+    "amount_min": 1000,
+    "amount_max": 50000,
+    "deadline": "2025-12-31",
+    "eligibility_summary": "Public bodies, nonprofits, and tribal governments in rural areas for essential community facilities.",
+    "requirements": [
+      "Must be in a rural area (population < 20,000)",
+      "Nonprofit or government entity",
+      "Project serves rural residents"
+    ],
+    "link": "https://www.rd.usda.gov/programs-services/community-facilities/community-facilities-direct-loan-grant-program",
+    "industry_tags": ["rural development", "community development", "food security", "agriculture"]
+  },
+  {
+    "name": "Wholesome Wave — Fruit & Vegetable Prescription Program",
+    "organization": "Wholesome Wave",
+    "funder_type": "national_foundation",
+    "amount_min": 10000,
+    "amount_max": 50000,
+    "deadline": "2025-08-01",
+    "eligibility_summary": "Nonprofits and health centers running food access or produce prescription programs.",
+    "requirements": [
+      "501(c)(3) required",
+      "Must address food insecurity",
+      "Program must involve fresh produce access"
+    ],
+    "link": "https://www.wholesomewave.org/how-we-work/grantees",
+    "industry_tags": ["food security", "health", "urban agriculture", "nutrition"]
+  },
+  {
+    "name": "Hartford Foundation for Public Giving — Community Responsive Grants",
+    "organization": "Hartford Foundation for Public Giving",
+    "funder_type": "local_foundation",
+    "amount_min": 2500,
+    "amount_max": 15000,
+    "deadline": "2025-11-01",
+    "eligibility_summary": "Nonprofits in Greater Hartford region with focus on equity and underserved populations.",
+    "requirements": [
+      "501(c)(3) or fiscal sponsorship",
+      "Must serve Greater Hartford area",
+      "Equity-focused mission preferred"
+    ],
+    "link": "https://www.hfpg.org/grantseekers/community-responsive-grants",
+    "industry_tags": ["community development", "equity", "social services", "education", "health"]
+  },
+  {
+    "name": "The Patrick and Catherine Weldon Donaghue Medical Research Foundation",
+    "organization": "Donaghue Foundation",
+    "funder_type": "state_foundation",
+    "amount_min": 25000,
+    "amount_max": 100000,
+    "deadline": "2025-09-30",
+    "eligibility_summary": "Connecticut-based organizations conducting health research benefiting underserved CT populations.",
+    "requirements": [
+      "Must be CT-based organization",
+      "Health or medical research focus",
+      "Evidence of community benefit"
+    ],
+    "link": "https://www.donaghue.org/grants",
+    "industry_tags": ["health", "medical research", "underserved populations"]
+  },
+  {
+    "name": "CT Department of Agriculture — Farm Transition Grant",
+    "organization": "Connecticut Department of Agriculture",
+    "funder_type": "state_government",
+    "amount_min": 5000,
+    "amount_max": 30000,
+    "deadline": "2025-07-15",
+    "eligibility_summary": "CT farmers and agricultural nonprofits transitioning to sustainable practices.",
+    "requirements": [
+      "Must be CT-based agricultural operation or nonprofit",
+      "Transition plan required",
+      "Priority to small and beginning farmers"
+    ],
+    "link": "https://portal.ct.gov/DOAG/Grants-and-Assistance",
+    "industry_tags": ["agriculture", "sustainability", "urban agriculture", "food security"]
+  },
+  {
+    "name": "National Farm to School Network — Small Grants Program",
+    "organization": "National Farm to School Network",
+    "funder_type": "national_foundation",
+    "amount_min": 500,
+    "amount_max": 5000,
+    "deadline": "2025-08-15",
+    "eligibility_summary": "Schools, nonprofits, and community organizations running farm-to-school or garden education programs.",
+    "requirements": [
+      "Must be a school, nonprofit, or tribal organization",
+      "Program must involve farm-to-school activities",
+      "Budget narrative required"
+    ],
+    "link": "https://www.farmtoschool.org/our-work/small-grants",
+    "industry_tags": ["food security", "urban agriculture", "education", "youth", "community development"]
+  },
+  {
+    "name": "Community Development Block Grant (CDBG) — Connecticut",
+    "organization": "CT Department of Housing",
+    "funder_type": "federal_government",
+    "amount_min": 10000,
+    "amount_max": 500000,
+    "deadline": "2025-12-01",
+    "eligibility_summary": "Municipalities and nonprofits in CT for community development activities serving low-to-moderate income residents.",
+    "requirements": [
+      "Must benefit low-to-moderate income residents",
+      "Nonprofit or local government entity",
+      "Project must be in eligible CT municipality"
+    ],
+    "link": "https://portal.ct.gov/DOH/DOH/Programs/Community-Development-Block-Grant-Program",
+    "industry_tags": ["community development", "housing", "infrastructure", "social services", "food security"]
+  },
+  {
+    "name": "USDA Community Food Projects Competitive Grant Program",
+    "organization": "USDA National Institute of Food and Agriculture",
+    "funder_type": "federal_government",
+    "amount_min": 10000,
+    "amount_max": 125000,
+    "deadline": "2025-06-30",
+    "eligibility_summary": "Nonprofits, public agencies, and tribal organizations addressing food access and food insecurity.",
+    "requirements": [
+      "501(c)(3) or government entity",
+      "Community-based food project",
+      "Must demonstrate path to self-sufficiency"
+    ],
+    "link": "https://www.nifa.usda.gov/grants/programs/community-food-projects-cfp",
+    "industry_tags": ["food security", "community development", "urban agriculture", "nutrition"]
+  },
+  {
+    "name": "Robert Wood Johnson Foundation — Health Equity Grants",
+    "organization": "Robert Wood Johnson Foundation",
+    "funder_type": "national_foundation",
+    "amount_min": 50000,
+    "amount_max": 250000,
+    "deadline": "2025-10-01",
+    "eligibility_summary": "Nonprofits and academic institutions working to advance health equity in underserved communities.",
+    "requirements": [
+      "501(c)(3) required",
+      "Health equity focus",
+      "Evidence-based approach preferred"
+    ],
+    "link": "https://www.rwjf.org/en/grants.html",
+    "industry_tags": ["health", "equity", "social determinants", "community development"]
+  },
+  {
+    "name": "Seedlings Foundation — Youth Garden Grants",
+    "organization": "Seedlings Foundation",
+    "funder_type": "national_foundation",
+    "amount_min": 500,
+    "amount_max": 3000,
+    "deadline": "2025-07-01",
+    "eligibility_summary": "Schools and nonprofits operating youth garden programs.",
+    "requirements": [
+      "Must serve youth (under 18)",
+      "Garden-based learning component required",
+      "Nonprofit or school"
+    ],
+    "link": "https://kidsgardening.org/grants",
+    "industry_tags": ["urban agriculture", "youth", "education", "food security"]
+  },
+  {
+    "name": "W.K. Kellogg Foundation — Community Engagement Grants",
+    "organization": "W.K. Kellogg Foundation",
+    "funder_type": "national_foundation",
+    "amount_min": 25000,
+    "amount_max": 300000,
+    "deadline": "2025-11-15",
+    "eligibility_summary": "Nonprofits advancing food systems, education, and economic security for vulnerable children and families.",
+    "requirements": [
+      "501(c)(3) required",
+      "Focus on children and families",
+      "Systems-change approach preferred"
+    ],
+    "link": "https://www.wkkf.org/grants",
+    "industry_tags": ["food security", "education", "community development", "children", "equity"]
+  },
+  {
+    "name": "Smaller Grants Program — Foundation for Community Health (CT)",
+    "organization": "Foundation for Community Health",
+    "funder_type": "state_foundation",
+    "amount_min": 1000,
+    "amount_max": 5000,
+    "deadline": "2025-08-30",
+    "eligibility_summary": "Nonprofits in northwest Connecticut improving community health and social determinants.",
+    "requirements": [
+      "Must operate in NW Connecticut",
+      "Health or social services focus",
+      "Nonprofit status required"
+    ],
+    "link": "https://www.foundationforcommhealth.org/grants",
+    "industry_tags": ["health", "social services", "community development", "food security"]
+  },
+  {
+    "name": "EPA Environmental Justice Small Grants Program",
+    "organization": "U.S. Environmental Protection Agency",
+    "funder_type": "federal_government",
+    "amount_min": 30000,
+    "amount_max": 75000,
+    "deadline": "2025-09-15",
+    "eligibility_summary": "Nonprofits and community groups addressing environmental justice issues in overburdened communities.",
+    "requirements": [
+      "501(c)(3) or tribal organization",
+      "Must address environmental justice issue",
+      "Community in disproportionately impacted area"
+    ],
+    "link": "https://www.epa.gov/environmentaljustice/environmental-justice-small-grants-program",
+    "industry_tags": ["environment", "environmental justice", "community development", "urban agriculture", "equity"]
+  },
+  {
+    "name": "Foodshed Alliance — Northeast Food Systems Grant",
+    "organization": "Foodshed Alliance",
+    "funder_type": "regional_foundation",
+    "amount_min": 2000,
+    "amount_max": 8000,
+    "deadline": "2025-06-15",
+    "eligibility_summary": "Farms, nonprofits, and community organizations building local and regional food systems in the Northeast US.",
+    "requirements": [
+      "Must be in Northeast US",
+      "Local food system focus",
+      "Nonprofit or farm operation"
+    ],
+    "link": "https://www.foodshedalliance.org/grants",
+    "industry_tags": ["food security", "agriculture", "community development", "urban agriculture"]
+  },
+  {
+    "name": "Connecticut Humanities — Quick Grant",
+    "organization": "Connecticut Humanities",
+    "funder_type": "state_foundation",
+    "amount_min": 1000,
+    "amount_max": 5000,
+    "deadline": "2025-10-31",
+    "eligibility_summary": "CT nonprofits, libraries, and community organizations for public humanities programming.",
+    "requirements": [
+      "Must be CT-based",
+      "Public humanities program",
+      "Nonprofit, library, or government entity"
+    ],
+    "link": "https://cthumanities.org/grants",
+    "industry_tags": ["humanities", "education", "community development", "culture", "arts"]
+  }
+]
