@@ -1,19 +1,78 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle } from 'lucide-react';
+import { Send, CheckCircle2, Loader2, AlertCircle, FileText, Search, Copy, Terminal, Sparkles, ChevronRight, AlertTriangle, Building2, MapPin, Target, DollarSign, Shield, ExternalLink } from 'lucide-react';
+
+const AGENT_COLORS = {
+  'Profile Parser':    'text-violet-400',
+  'Grant Finder':      'text-blue-400',
+  'Readiness Checker': 'text-amber-400',
+  'Grant Writer':      'text-emerald-400',
+  'pipeline':          'text-zinc-500',
+};
+
+const renderMarkdown = (text) => {
+  return text.split('\n').map((line, i) => {
+    if (line.startsWith('## ')) return `<h2 class="text-base font-bold text-zinc-900 mt-5 mb-1.5">${line.slice(3)}</h2>`;
+    if (line.startsWith('# '))  return `<h1 class="text-lg font-bold text-zinc-900 mt-6 mb-2">${line.slice(2)}</h1>`;
+    if (line.trim() === '---')  return `<hr class="border-zinc-100 my-5"/>`;
+    if (line.trim() === '')     return `<div class="h-2"></div>`;
+    const html = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\*(.*?)\*/g, '<em>$1</em>');
+    return `<p class="text-zinc-700 leading-relaxed text-sm">${html}</p>`;
+  }).join('');
+};
 
 export default function App() {
   // --- State Management ---
-  const [inputText, setInputText] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeTab, setActiveTab] = useState('grants');
-  
+
+  const [formData, setFormData] = useState({
+    orgName: '', projectName: '', orgType: '', orgStage: '', yearFounded: '', teamSize: '',
+    city: '', state: '',
+    mission: '', industry: '', targetCommunity: '',
+    fundingAmount: '', fundingPurpose: '', annualRevenue: '',
+    hasEIN: '', has501c3: '', certifications: [],
+  });
+
   // Agent Data State
   const [agentLogs, setAgentLogs] = useState([]);
-  const [grants, setGrants] = useState(null); // null means hasn't run yet
+  const [grants, setGrants] = useState(null);
   const [readiness, setReadiness] = useState(null);
   const [draftSections, setDraftSections] = useState([]);
-  
+
   const logsEndRef = useRef(null);
+
+  const setField = (field, value) => setFormData(prev => ({ ...prev, [field]: value }));
+
+  const toggleCert = (cert) => setFormData(prev => ({
+    ...prev,
+    certifications: prev.certifications.includes(cert)
+      ? prev.certifications.filter(c => c !== cert)
+      : [...prev.certifications, cert],
+  }));
+
+  const buildDescription = () => {
+    const f = formData;
+    const parts = [];
+    if (f.orgName)          parts.push(`Organization name: ${f.orgName}`);
+    if (f.projectName)      parts.push(`Project name: ${f.projectName}`);
+    if (f.orgType)          parts.push(`Organization type: ${f.orgType}`);
+    if (f.orgStage)         parts.push(`Stage: ${f.orgStage}`);
+    if (f.yearFounded)      parts.push(`Year founded: ${f.yearFounded}`);
+    if (f.teamSize)         parts.push(`Team size: ${f.teamSize} employees`);
+    if (f.city || f.state)  parts.push(`Location: ${[f.city, f.state].filter(Boolean).join(', ')}`);
+    if (f.mission)          parts.push(`Mission: ${f.mission}`);
+    if (f.industry)         parts.push(`Industry/sector: ${f.industry}`);
+    if (f.targetCommunity)  parts.push(`Target community: ${f.targetCommunity}`);
+    if (f.fundingAmount)    parts.push(`Funding needed: $${f.fundingAmount}`);
+    if (f.fundingPurpose)   parts.push(`Use of funds: ${f.fundingPurpose}`);
+    if (f.annualRevenue)    parts.push(`Annual revenue: ${f.annualRevenue}`);
+    if (f.hasEIN)           parts.push(`EIN status: ${f.hasEIN}`);
+    if (f.has501c3)         parts.push(`501(c)(3) status: ${f.has501c3}`);
+    if (f.certifications.length > 0) parts.push(`Certifications: ${f.certifications.join(', ')}`);
+    return parts.join('. ');
+  };
+
+  const isFormValid = formData.orgType && (formData.city || formData.state) && formData.mission;
 
   // Auto-scroll the terminal logs
   useEffect(() => {
@@ -23,7 +82,7 @@ export default function App() {
   // --- API / Spec Logic ---
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!inputText.trim()) return;
+    if (!isFormValid) return;
 
     // Reset UI for a fresh run
     setIsProcessing(true);
@@ -31,14 +90,13 @@ export default function App() {
     setGrants(null);
     setReadiness(null);
     setDraftSections([]);
-    setActiveTab('grants'); // Default back to the first tab
+    setActiveTab('grants');
 
     try {
-      // 1. POST to orchestrator (matches your spec)
       const response = await fetch('http://localhost:8000/api/match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: inputText }),
+        body: JSON.stringify({ description: buildDescription() }),
       });
       
       const { job_id } = await response.json();
@@ -57,7 +115,7 @@ export default function App() {
           if (data.agent === 'Grant Finder') {
             setGrants(data.result);
           } else if (data.agent === 'Readiness Checker') {
-            setReadiness(Array.isArray(data.result) ? data.result[0] : data.result);
+            setReadiness(Array.isArray(data.result) ? data.result : [data.result]);
             setActiveTab('readiness'); // Auto-switch to show them the blockers
           } else if (data.agent === 'Grant Writer') {
             setDraftSections((prev) => [...prev, data.result]);
@@ -90,103 +148,221 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-50 text-zinc-900 font-sans selection:bg-blue-200">
-      
-      {/* Navbar / Header */}
-      <header className="bg-white border-b border-zinc-200 sticky top-0 z-10">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/30 to-zinc-100 text-zinc-900 font-sans selection:bg-blue-200">
+
+      {/* Header */}
+      <header className="bg-white/80 backdrop-blur-sm border-b border-zinc-200/80 sticky top-0 z-20 shadow-sm">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="bg-blue-600 p-1.5 rounded-lg text-white">
-              <Sparkles className="w-5 h-5" />
+          <div className="flex items-center gap-3">
+            <div className="bg-gradient-to-br from-blue-500 to-blue-700 p-2 rounded-xl text-white shadow-md">
+              <Sparkles className="w-4 h-4" />
             </div>
-            <h1 className="text-xl font-bold tracking-tight text-zinc-900">GrantMatch.ai</h1>
+            <div>
+              <h1 className="text-base font-bold tracking-tight leading-none">
+                GrantMatch<span className="text-blue-600">.ai</span>
+              </h1>
+              <p className="text-[11px] text-zinc-400 mt-0.5">Grant ops for local businesses</p>
+            </div>
           </div>
-          <div className="flex items-center gap-4 text-sm font-medium text-zinc-500">
-            <span className="flex items-center gap-1.5"><div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> System Online</span>
+          <div className="flex items-center gap-2 text-xs font-medium text-zinc-500 bg-zinc-50 border border-zinc-200 px-3 py-1.5 rounded-full">
+            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            System Online
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
-        
-        {/* LEFT COLUMN: Input & Orchestrator Logs */}
-        <div className="lg:col-span-4 flex flex-col gap-6">
-          
-          {/* Input Panel */}
-          <div className="bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden flex flex-col">
-            <div className="p-5 border-b border-zinc-100 bg-zinc-50/50">
-              <h2 className="font-semibold text-zinc-800">Project Profile</h2>
-              <p className="text-sm text-zinc-500 mt-1">Describe your initiative to kick off the agent pipeline.</p>
+      <main className="max-w-7xl mx-auto px-6 py-7 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+        {/* LEFT COLUMN */}
+        <div className="lg:col-span-4 flex flex-col gap-5">
+
+          {/* Form Card */}
+          <div className="bg-white rounded-2xl border border-zinc-200/80 shadow-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-100 flex items-center gap-3">
+              <div className="w-8 h-8 bg-blue-50 rounded-lg flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4 text-blue-600" />
+              </div>
+              <div>
+                <h2 className="font-semibold text-zinc-900 text-sm">Business Profile</h2>
+                <p className="text-[11px] text-zinc-400">Fields marked <span className="text-red-400 font-medium">*</span> are required to run</p>
+              </div>
             </div>
-            <form onSubmit={handleSubmit} className="p-5 flex flex-col gap-4 bg-white">
-              <textarea
-                className="w-full p-4 bg-zinc-50 border border-zinc-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:bg-white outline-none resize-none h-40 text-sm transition-all"
-                placeholder="E.g., I'm starting a community garden in New Haven, CT, nonprofit status pending, budget around $5k, focused on food security for low-income families..."
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                disabled={isProcessing}
-              />
-              <button
-                type="submit"
-                disabled={isProcessing || !inputText.trim()}
-                className="w-full bg-zinc-900 hover:bg-zinc-800 text-white font-medium py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm"
-              >
-                {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                {isProcessing ? 'Agents Orchestrating...' : 'Run Pipeline'}
-              </button>
+
+            <form onSubmit={handleSubmit} className="overflow-y-auto max-h-[72vh] divide-y divide-zinc-50">
+
+              {/* Organization */}
+              <div className="px-5 py-4 flex flex-col gap-2.5">
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <Building2 className="w-3 h-3 text-blue-400" />
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-blue-500">Organization</p>
+                </div>
+                <input className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="Organization / Business name" value={formData.orgName} onChange={e => setField('orgName', e.target.value)} disabled={isProcessing} />
+                <input className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="Project name (e.g. Clean Water Initiative)" value={formData.projectName} onChange={e => setField('projectName', e.target.value)} disabled={isProcessing} />
+                <select className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm text-zinc-700 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" value={formData.orgType} onChange={e => setField('orgType', e.target.value)} disabled={isProcessing}>
+                  <option value="">Organization type *</option>
+                  <option>Nonprofit (501c3)</option>
+                  <option>Nonprofit (pending 501c3)</option>
+                  <option>Small business</option>
+                  <option>Startup</option>
+                  <option>Sole proprietor</option>
+                  <option>LLC</option>
+                  <option>Cooperative</option>
+                  <option>Individual</option>
+                  <option>Other</option>
+                </select>
+                <select className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm text-zinc-700 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" value={formData.orgStage} onChange={e => setField('orgStage', e.target.value)} disabled={isProcessing}>
+                  <option value="">Organization stage</option>
+                  <option value="idea">Idea / concept stage</option>
+                  <option value="pre-launch">Pre-launch (not yet operating)</option>
+                  <option value="early-stage">Early-stage (1–3 years)</option>
+                  <option value="established">Established (3+ years)</option>
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <input className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="Year founded" type="number" min="1800" max="2026" value={formData.yearFounded} onChange={e => setField('yearFounded', e.target.value)} disabled={isProcessing} />
+                  <input className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="# employees" type="number" min="0" value={formData.teamSize} onChange={e => setField('teamSize', e.target.value)} disabled={isProcessing} />
+                </div>
+              </div>
+
+              {/* Location */}
+              <div className="px-5 py-4 flex flex-col gap-2.5">
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <MapPin className="w-3 h-3 text-blue-400" />
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-blue-500">Location <span className="text-red-400">*</span></p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="City" value={formData.city} onChange={e => setField('city', e.target.value)} disabled={isProcessing} />
+                  <input className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="State (e.g. TX)" value={formData.state} onChange={e => setField('state', e.target.value)} disabled={isProcessing} />
+                </div>
+              </div>
+
+              {/* Mission */}
+              <div className="px-5 py-4 flex flex-col gap-2.5">
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <Target className="w-3 h-3 text-blue-400" />
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-blue-500">Mission & Focus <span className="text-red-400">*</span></p>
+                </div>
+                <textarea className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none resize-none h-20 transition-colors" placeholder="What does your organization do and why? (2–4 sentences)" value={formData.mission} onChange={e => setField('mission', e.target.value)} disabled={isProcessing} />
+                <input className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="Industry / sector (e.g. food security, clean energy)" value={formData.industry} onChange={e => setField('industry', e.target.value)} disabled={isProcessing} />
+                <input className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="Who do you serve? (e.g. low-income families, veterans)" value={formData.targetCommunity} onChange={e => setField('targetCommunity', e.target.value)} disabled={isProcessing} />
+              </div>
+
+              {/* Financials */}
+              <div className="px-5 py-4 flex flex-col gap-2.5">
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <DollarSign className="w-3 h-3 text-blue-400" />
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-blue-500">Financials</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 text-sm font-medium">$</span>
+                    <input className="w-full pl-6 pr-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" placeholder="Funding needed" type="number" value={formData.fundingAmount} onChange={e => setField('fundingAmount', e.target.value)} disabled={isProcessing} />
+                  </div>
+                  <select className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm text-zinc-700 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" value={formData.annualRevenue} onChange={e => setField('annualRevenue', e.target.value)} disabled={isProcessing}>
+                    <option value="">Annual revenue</option>
+                    <option>Pre-revenue ($0)</option>
+                    <option>Under $50k</option>
+                    <option>$50k – $250k</option>
+                    <option>$250k – $1M</option>
+                    <option>Over $1M</option>
+                  </select>
+                </div>
+                <textarea className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm placeholder-zinc-400 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none resize-none h-16 transition-colors" placeholder="What will funds be used for? (e.g. equipment, staffing, outreach)" value={formData.fundingPurpose} onChange={e => setField('fundingPurpose', e.target.value)} disabled={isProcessing} />
+              </div>
+
+              {/* Legal */}
+              <div className="px-5 py-4 flex flex-col gap-2.5">
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <Shield className="w-3 h-3 text-blue-400" />
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-blue-500">Legal & Documents</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm text-zinc-700 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" value={formData.hasEIN} onChange={e => setField('hasEIN', e.target.value)} disabled={isProcessing}>
+                    <option value="">EIN status</option>
+                    <option value="yes">Have EIN</option>
+                    <option value="applied">Applied / pending</option>
+                    <option value="no">No EIN yet</option>
+                  </select>
+                  <select className="px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-sm text-zinc-700 focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 outline-none transition-colors" value={formData.has501c3} onChange={e => setField('has501c3', e.target.value)} disabled={isProcessing}>
+                    <option value="">501(c)(3) status</option>
+                    <option value="yes">Approved</option>
+                    <option value="pending">Pending / applied</option>
+                    <option value="no">Not applicable</option>
+                  </select>
+                </div>
+                <div>
+                  <p className="text-[11px] text-zinc-400 mb-2">Certifications held</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['Minority-owned', 'Women-owned', 'Veteran-owned', 'LGBTQ+-owned', 'BIPOC-led', 'HUBZone', 'SDVOSB'].map(cert => (
+                      <button key={cert} type="button" onClick={() => toggleCert(cert)} disabled={isProcessing}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all ${formData.certifications.includes(cert) ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white text-zinc-500 border-zinc-200 hover:border-blue-300 hover:text-blue-600'}`}>
+                        {cert}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Submit */}
+              <div className="px-5 py-4">
+                <button type="submit" disabled={isProcessing || !isFormValid}
+                  className="w-full bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-semibold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-blue-500/20">
+                  {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  {isProcessing ? 'Agents working…' : 'Find My Grants'}
+                </button>
+              </div>
             </form>
           </div>
 
-          {/* Live Agent Terminal */}
-          <div className="bg-zinc-950 rounded-2xl border border-zinc-800 shadow-xl overflow-hidden flex flex-col h-[380px]">
-            <div className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800 bg-zinc-900/50">
-              <Terminal className="w-4 h-4 text-zinc-400" />
-              <span className="text-xs font-medium text-zinc-400 uppercase tracking-wider">Agent Thought Process</span>
+          {/* Terminal */}
+          <div className="bg-zinc-950 rounded-2xl border border-zinc-800/80 shadow-xl overflow-hidden flex flex-col h-64">
+            <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-800 bg-zinc-900/60">
+              <div className="flex gap-1.5">
+                <div className="w-2.5 h-2.5 rounded-full bg-zinc-700" />
+                <div className="w-2.5 h-2.5 rounded-full bg-zinc-700" />
+                <div className="w-2.5 h-2.5 rounded-full bg-zinc-700" />
+              </div>
+              <Terminal className="w-3.5 h-3.5 text-zinc-500 ml-1" />
+              <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-widest">Agent Pipeline</span>
               {isProcessing && <Loader2 className="w-3 h-3 text-blue-400 animate-spin ml-auto" />}
             </div>
-            <div className="p-4 overflow-y-auto flex-1 font-mono text-sm flex flex-col gap-2">
+            <div className="p-3 overflow-y-auto flex-1 font-mono text-xs flex flex-col gap-1.5">
               {agentLogs.length === 0 && !isProcessing && (
-                <div className="text-zinc-600 flex items-center justify-center h-full text-xs">Waiting for payload...</div>
+                <div className="text-zinc-600 flex items-center justify-center h-full">awaiting input...</div>
               )}
-              {agentLogs.map((log, index) => (
-                <div key={index} className="flex flex-col gap-1 animate-in fade-in slide-in-from-bottom-2 duration-300">
-                  <div className="flex items-start gap-2">
-                    <span className="text-zinc-500 shrink-0">[{log.agent}]</span>
-                    <span className={log.status === 'done' ? 'text-emerald-400' : 'text-blue-300/90'}>
-                      {log.message || (log.status === 'done' ? 'Task completed.' : 'Processing...')}
-                    </span>
-                    {log.status === 'done' && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 ml-1 mt-0.5" />}
-                  </div>
+              {agentLogs.map((log, i) => (
+                <div key={i} className="flex items-start gap-2 leading-relaxed">
+                  <span className={`shrink-0 font-semibold ${AGENT_COLORS[log.agent] || 'text-zinc-500'}`}>[{log.agent}]</span>
+                  <span className={log.status === 'done' ? 'text-emerald-400' : log.status === 'error' ? 'text-red-400' : 'text-zinc-300'}>
+                    {log.message || (log.status === 'done' ? 'Done.' : '…')}
+                  </span>
+                  {log.status === 'done' && <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0 mt-0.5 ml-auto" />}
                 </div>
               ))}
-              <div ref={logsEndRef} className="h-4" />
+              <div ref={logsEndRef} />
             </div>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Tabbed Results */}
-        <div className="lg:col-span-8 bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden flex flex-col min-h-[700px]">
-          
-          {/* Custom Tabs */}
-          <div className="flex p-2 gap-2 bg-zinc-50 border-b border-zinc-100">
+        {/* RIGHT COLUMN */}
+        <div className="lg:col-span-8 bg-white rounded-2xl border border-zinc-200/80 shadow-sm overflow-hidden flex flex-col min-h-[700px]">
+
+          {/* Tabs */}
+          <div className="flex border-b border-zinc-100 bg-zinc-50/50">
             {[
-              { id: 'grants', icon: Search, label: 'Matched Grants', count: grants?.length },
-              { id: 'readiness', icon: AlertCircle, label: 'Eligibility Check' },
-              { id: 'draft', icon: FileText, label: 'Drafted Proposal' }
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-medium transition-all ${
-                  activeTab === tab.id 
-                    ? 'bg-white text-blue-700 shadow-sm ring-1 ring-zinc-200' 
-                    : 'text-zinc-500 hover:text-zinc-700 hover:bg-zinc-200/50'
-                }`}
-              >
+              { id: 'grants',    icon: Search,      label: 'Matched Grants',   count: grants?.length },
+              { id: 'readiness', icon: AlertCircle, label: 'Eligibility Check', count: readiness?.length },
+              { id: 'draft',     icon: FileText,    label: 'Drafted Proposal' },
+            ].map(tab => (
+              <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+                className={`flex-1 flex items-center justify-center gap-2 py-3.5 px-4 text-sm font-medium transition-all border-b-2 ${
+                  activeTab === tab.id
+                    ? 'border-blue-600 text-blue-700 bg-white'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-600 hover:bg-white/60'
+                }`}>
                 <tab.icon className="w-4 h-4" />
                 {tab.label}
-                {tab.count !== undefined && grants !== null && (
-                  <span className={`ml-1 px-2 py-0.5 rounded-full text-xs ${activeTab === tab.id ? 'bg-blue-100 text-blue-700' : 'bg-zinc-200 text-zinc-600'}`}>
+                {tab.count != null && (
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${activeTab === tab.id ? 'bg-blue-100 text-blue-700' : 'bg-zinc-200 text-zinc-500'}`}>
                     {tab.count}
                   </span>
                 )}
@@ -194,140 +370,139 @@ export default function App() {
             ))}
           </div>
 
-          {/* Tab Content Area */}
-          <div className="p-8 flex-1 overflow-y-auto bg-white">
-            
-            {/* TAB 1: GRANTS (Agent 2 Output) */}
+          <div className="p-7 flex-1 overflow-y-auto">
+
+            {/* TAB 1: GRANTS */}
             {activeTab === 'grants' && (
               <div className="space-y-4">
                 {isProcessing && !grants && (
-                  <div className="space-y-4 animate-pulse">
-                    {[1, 2, 3].map(i => (
-                      <div key={i} className="h-32 bg-zinc-100 rounded-xl border border-zinc-200"></div>
-                    ))}
+                  <div className="space-y-3 animate-pulse">
+                    {[1,2,3].map(i => <div key={i} className="h-36 bg-zinc-100 rounded-xl" />)}
                   </div>
                 )}
                 {!isProcessing && !grants && (
-                  <div className="h-full flex flex-col items-center justify-center text-zinc-400 mt-24">
-                    <Search className="w-12 h-12 mb-3 opacity-20" />
-                    <p>Run the pipeline to discover grants.</p>
+                  <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
+                    <Search className="w-10 h-10" />
+                    <p className="text-sm text-zinc-400">Fill in your profile and run the pipeline to discover grants.</p>
                   </div>
                 )}
                 {grants && grants.map((grant, idx) => (
-                  <div key={idx} className="group relative border border-zinc-200 rounded-xl p-6 hover:border-blue-400 hover:shadow-md transition-all bg-white">
-                    <div className="flex justify-between items-start gap-4 mb-4">
-                      <div>
-                        <h3 className="font-bold text-lg text-zinc-900 group-hover:text-blue-700 transition-colors">{grant.name}</h3>
-                        <p className="text-zinc-500 text-sm mt-1">{grant.funder} • <span className="capitalize">{grant.grant_type}</span></p>
-                      </div>
-                      <div className="flex flex-col items-end">
-                        <span className="bg-emerald-50 text-emerald-700 text-sm font-bold px-3 py-1 rounded-full ring-1 ring-emerald-200 shadow-sm">
-                          {grant.fit_score}% Fit
+                  <div key={idx} className="group border border-zinc-200 rounded-xl overflow-hidden hover:border-blue-300 hover:shadow-md transition-all bg-white">
+                    <div className={`h-1 w-full ${grant.fit_score >= 80 ? 'bg-gradient-to-r from-emerald-400 to-emerald-500' : grant.fit_score >= 60 ? 'bg-gradient-to-r from-amber-400 to-amber-500' : 'bg-gradient-to-r from-zinc-300 to-zinc-400'}`} />
+                    <div className="p-5">
+                      <div className="flex justify-between items-start gap-3 mb-3">
+                        <div className="flex items-start gap-3">
+                          <span className="w-6 h-6 rounded-full bg-zinc-100 text-zinc-500 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                            {idx + 1}
+                          </span>
+                          <div>
+                            <h3 className="font-bold text-zinc-900 group-hover:text-blue-700 transition-colors leading-snug">{grant.name}</h3>
+                            <p className="text-zinc-400 text-xs mt-0.5">{grant.funder} · <span className="capitalize">{grant.grant_type?.replace('_', ' ')}</span></p>
+                          </div>
+                        </div>
+                        <span className={`shrink-0 text-sm font-bold px-2.5 py-1 rounded-full ${grant.fit_score >= 80 ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : grant.fit_score >= 60 ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200' : 'bg-zinc-100 text-zinc-600'}`}>
+                          {grant.fit_score}% fit
                         </span>
                       </div>
+                      <div className="grid grid-cols-2 gap-3 mb-3 p-3 bg-zinc-50 rounded-lg text-sm">
+                        <div><p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold mb-0.5">Amount</p><p className="font-semibold text-zinc-800">{grant.amount_text}</p></div>
+                        <div><p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold mb-0.5">Deadline</p><p className="font-semibold text-zinc-800">{grant.deadline ?? 'See listing'}</p></div>
+                      </div>
+                      <p className="text-xs text-zinc-500 flex gap-1.5 items-start">
+                        <ChevronRight className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
+                        {grant.fit_reason}
+                      </p>
+                      {grant.url && (
+                        <a href={grant.url} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium">
+                          <ExternalLink className="w-3 h-3" /> View grant
+                        </a>
+                      )}
                     </div>
-                    
-                    <div className="grid grid-cols-2 gap-4 mb-4 p-4 bg-zinc-50 rounded-lg border border-zinc-100">
-                      <div><p className="text-xs text-zinc-500 uppercase tracking-wider font-semibold">Amount</p><p className="font-medium text-zinc-900">{grant.amount_text}</p></div>
-                      <div><p className="text-xs text-zinc-500 uppercase tracking-wider font-semibold">Deadline</p><p className="font-medium text-zinc-900">{grant.deadline}</p></div>
-                    </div>
-                    
-                    <p className="text-sm text-zinc-600 flex gap-2">
-                      <ChevronRight className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-                      {grant.fit_reason}
-                    </p>
                   </div>
                 ))}
               </div>
             )}
 
-            {/* TAB 2: READINESS (Agent 3 Output) */}
+            {/* TAB 2: READINESS */}
             {activeTab === 'readiness' && (
-              <div className="max-w-2xl mx-auto h-full">
+              <div className="max-w-2xl mx-auto space-y-5">
                 {!readiness ? (
-                   <div className="h-full flex flex-col items-center justify-center text-zinc-400 mt-24">
-                   {isProcessing ? <Loader2 className="w-8 h-8 animate-spin text-blue-500" /> : <AlertCircle className="w-12 h-12 mb-3 opacity-20" />}
-                   <p className="mt-4">{isProcessing ? "Agent 3 is analyzing eligibility..." : "Awaiting Agent 3 output."}</p>
-                 </div>
-                ) : (
-                  <div className="space-y-8 animate-in fade-in duration-500">
-                    {/* Header Score Card */}
-                    <div className="bg-white p-8 rounded-2xl border border-zinc-200 shadow-sm text-center">
-                      <h2 className="text-sm font-bold uppercase tracking-widest text-zinc-400 mb-4">Application Readiness</h2>
-                      <div className="flex items-center justify-center gap-4 mb-4">
-                        <span className="text-5xl font-black text-zinc-900">{readiness.readiness_score}</span>
-                        <span className="text-2xl text-zinc-300">/ 100</span>
-                      </div>
-                      <div className="w-full bg-zinc-100 rounded-full h-3 mb-6 overflow-hidden">
-                        <div 
-                          className={`h-full rounded-full transition-all duration-1000 ${readiness.readiness_score > 75 ? 'bg-emerald-500' : readiness.readiness_score > 40 ? 'bg-amber-500' : 'bg-red-500'}`} 
-                          style={{ width: `${readiness.readiness_score}%` }}
-                        />
-                      </div>
-                      <p className={`inline-flex items-center gap-2 px-4 py-2 rounded-full font-medium text-sm ${
-                        readiness.eligibility === 'likely_eligible' ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
-                      }`}>
-                        {readiness.verdict}
-                      </p>
+                  <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
+                    {isProcessing ? <Loader2 className="w-8 h-8 animate-spin text-blue-400" /> : <AlertCircle className="w-10 h-10" />}
+                    <p className="text-sm text-zinc-400">{isProcessing ? 'Checking eligibility for each grant…' : 'Awaiting eligibility results.'}</p>
+                  </div>
+                ) : readiness.map((r, idx) => (
+                  <div key={idx} className="border border-zinc-200 rounded-xl overflow-hidden shadow-sm">
+                    <div className={`h-1 ${r.eligibility === 'likely_eligible' ? 'bg-emerald-400' : r.eligibility === 'maybe' ? 'bg-amber-400' : 'bg-red-400'}`} />
+                    <div className="px-5 py-4 bg-zinc-50/60 border-b border-zinc-100 flex items-center justify-between gap-3">
+                      <h3 className="font-semibold text-zinc-900 text-sm leading-snug">{r.grant}</h3>
+                      <span className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${r.eligibility === 'likely_eligible' ? 'bg-emerald-100 text-emerald-700' : r.eligibility === 'maybe' ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>
+                        {r.eligibility === 'likely_eligible' ? 'Likely Eligible' : r.eligibility === 'maybe' ? 'Maybe' : 'Not Eligible'}
+                      </span>
                     </div>
-
-                    {/* Blockers */}
-                    {readiness.hard_blockers?.length > 0 && (
+                    <div className="p-5 space-y-4">
                       <div>
-                        <h3 className="font-bold text-zinc-900 mb-4 flex items-center gap-2">
-                          <AlertTriangle className="w-5 h-5 text-amber-500" /> Critical Blockers
-                        </h3>
-                        <div className="space-y-3">
-                          {readiness.hard_blockers.map((blocker, idx) => (
-                            <div key={idx} className="flex gap-3 text-sm bg-amber-50/50 text-amber-900 p-4 rounded-xl border border-amber-200 shadow-sm">
-                              <div className="w-2 h-2 rounded-full bg-amber-500 mt-1.5 shrink-0" />
-                              <p className="leading-relaxed">{blocker}</p>
-                            </div>
-                          ))}
+                        <div className="flex justify-between text-xs mb-1.5">
+                          <span className="text-zinc-400 font-medium">Readiness score</span>
+                          <span className="font-bold text-zinc-900">{r.readiness_score} / 100</span>
                         </div>
+                        <div className="w-full bg-zinc-100 rounded-full h-2 overflow-hidden">
+                          <div className={`h-full rounded-full transition-all duration-700 ${r.readiness_score > 75 ? 'bg-emerald-500' : r.readiness_score > 40 ? 'bg-amber-400' : 'bg-red-400'}`} style={{ width: `${r.readiness_score}%` }} />
+                        </div>
+                      </div>
+                      <p className="text-sm text-zinc-600 leading-relaxed">{r.verdict}</p>
+                      {r.hard_blockers?.length > 0 && (
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 mb-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Hard Blockers</p>
+                          <div className="space-y-1.5">
+                            {r.hard_blockers.map((b, i) => <div key={i} className="text-xs bg-red-50 text-red-800 px-3 py-2 rounded-lg border border-red-100 leading-relaxed">{b}</div>)}
+                          </div>
+                        </div>
+                      )}
+                      {r.soft_blockers?.length > 0 && (
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-2 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Soft Blockers</p>
+                          <div className="space-y-1.5">
+                            {r.soft_blockers.map((b, i) => <div key={i} className="text-xs bg-amber-50 text-amber-800 px-3 py-2 rounded-lg border border-amber-100 leading-relaxed">{b}</div>)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* TAB 3: DRAFT */}
+            {activeTab === 'draft' && (
+              <div>
+                {draftSections.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
+                    {isProcessing ? <Loader2 className="w-8 h-8 animate-spin text-blue-400" /> : <FileText className="w-10 h-10" />}
+                    <p className="text-sm text-zinc-400">{isProcessing ? 'Agent 4 is drafting your proposal…' : 'Awaiting proposal draft.'}</p>
+                  </div>
+                ) : (
+                  <div className="max-w-2xl mx-auto pb-12">
+                    <div className="flex justify-between items-center pb-4 mb-6 border-b border-zinc-100 sticky top-0 bg-white z-10">
+                      <h3 className="font-bold text-zinc-900">Generated Proposal</h3>
+                      <button onClick={copyToClipboard} className="text-xs font-medium flex items-center gap-1.5 text-zinc-500 hover:text-zinc-900 bg-zinc-100 hover:bg-zinc-200 px-3 py-1.5 rounded-lg transition-all">
+                        <Copy className="w-3.5 h-3.5" /> Copy all
+                      </button>
+                    </div>
+                    {draftSections.map((section, idx) => (
+                      <div key={idx} className="animate-in fade-in duration-500" dangerouslySetInnerHTML={{ __html: renderMarkdown(section) }} />
+                    ))}
+                    {isProcessing && (
+                      <div className="flex gap-1 text-blue-400 mt-4">
+                        <span className="animate-bounce text-lg">·</span>
+                        <span className="animate-bounce text-lg" style={{animationDelay:'0.15s'}}>·</span>
+                        <span className="animate-bounce text-lg" style={{animationDelay:'0.3s'}}>·</span>
                       </div>
                     )}
                   </div>
                 )}
               </div>
             )}
-
-            {/* TAB 3: DRAFT (Agent 4 Output) */}
-            {activeTab === 'draft' && (
-              <div className="h-full">
-                {draftSections.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-zinc-400 mt-24">
-                    {isProcessing ? <Loader2 className="w-8 h-8 animate-spin text-blue-500" /> : <FileText className="w-12 h-12 mb-3 opacity-20" />}
-                    <p className="mt-4">{isProcessing ? "Agent 4 is drafting proposal..." : "Awaiting Agent 4 output."}</p>
-                  </div>
-                ) : (
-                  <div className="space-y-8 animate-in fade-in duration-500 max-w-3xl mx-auto pb-12">
-                    <div className="flex justify-between items-center border-b border-zinc-200 pb-4 sticky top-0 bg-white z-10">
-                      <h3 className="font-bold text-zinc-900">Generated Proposal</h3>
-                      <button onClick={copyToClipboard} className="text-sm font-medium flex items-center gap-2 text-zinc-600 hover:text-zinc-900 bg-zinc-100 hover:bg-zinc-200 px-4 py-2 rounded-lg transition-all">
-                        <Copy className="w-4 h-4" /> Copy to Clipboard
-                      </button>
-                    </div>
-                    
-                    {/* Render Markdown-style blocks */}
-                    <div className="prose prose-zinc prose-headings:font-bold prose-headings:text-zinc-900 prose-p:text-zinc-700 prose-p:leading-relaxed max-w-none text-[15px]">
-                      {draftSections.map((section, idx) => (
-                        <div key={idx} className="mb-6 animate-in fade-in slide-in-from-bottom-4 duration-700">
-                          {/* We assume the agent sends raw text. If it sends Markdown, this handles it cleanly. */}
-                          <div dangerouslySetInnerHTML={{ __html: section.replace(/\n/g, '<br/>') }} />
-                        </div>
-                      ))}
-                      {isProcessing && (
-                        <div className="flex gap-1 text-blue-500 mt-4">
-                          <span className="animate-bounce">●</span><span className="animate-bounce delay-100">●</span><span className="animate-bounce delay-200">●</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
           </div>
         </div>
       </main>
