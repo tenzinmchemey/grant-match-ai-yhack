@@ -56,6 +56,12 @@ body {
   margin: 0;
 }
 
+@keyframes indeterminate {
+  0%   { transform: translateX(-100%) scaleX(1); }
+  50%  { transform: translateX(60%)   scaleX(1.5); }
+  100% { transform: translateX(200%)  scaleX(1); }
+}
+
 #root {
   width: 1126px;
   max-width: 100%;

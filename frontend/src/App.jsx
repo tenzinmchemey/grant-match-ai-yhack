@@ -47,6 +47,7 @@ export default function App({ session, onNavigate }) {
   const [docChecklist, setDocChecklist] = useState(null);
   const [confirmedDocs, setConfirmedDocs] = useState([]);
   const [isReassessing, setIsReassessing] = useState(false);
+  const [isPipelinePaused, setIsPipelinePaused] = useState(false);
 
   // --- Error State ---
   const [pipelineError, setPipelineError] = useState(null); // {agent, message}
@@ -117,6 +118,7 @@ export default function App({ session, onNavigate }) {
   // --- Core pipeline runner (shared by submit + retry) ---
   const startPipeline = async () => {
     setIsProcessing(true);
+    setIsPipelinePaused(false);
     setAgentLogs([]);
     setGrants(null);
     setReadiness(null);
@@ -153,28 +155,20 @@ export default function App({ session, onNavigate }) {
         if (data.status === 'done' && data.result) {
           if (data.agent === 'Document Advisor') {
             setDocChecklist(data.result);
-            setActiveTab('documents');
           } else if (data.agent === 'Grant Finder') {
             setGrants(data.result);
-          } else if (data.agent === 'Readiness Checker') {
-            setReadiness(Array.isArray(data.result) ? data.result : [data.result]);
-            setActiveTab('readiness');
           }
-          // Grant Writer done: sections already stored via 'section' events below
         }
 
-        // Grant Writer — store each section as {title, content}
-        if (data.agent === 'Grant Writer' && data.status === 'section' && data.content) {
-          setDraftSections(prev => [...prev, { title: data.section || 'Section', content: data.content }]);
-          setActiveTab('draft');
+        // Pipeline paused — grants + checklist are ready, waiting for user input
+        if (data.agent === 'pipeline' && data.status === 'paused') {
+          setIsProcessing(false);
+          setIsPipelinePaused(true);
+          setActiveTab('documents');
+          eventSource.close();
         }
 
         if (data.agent === 'pipeline' && data.status === 'done') {
-          eventSource.close();
-          setIsProcessing(false);
-        }
-        // Fallback close
-        if (data.agent === 'Grant Writer' && data.status === 'done') {
           eventSource.close();
           setIsProcessing(false);
         }
@@ -195,17 +189,16 @@ export default function App({ session, onNavigate }) {
   const handleSubmit = (e) => { e.preventDefault(); if (isFormValid) startPipeline(); };
   const handleRetry  = () => startPipeline();
 
-  // --- Reassess Logic ---
+  // --- Phase 2: Reassess + continue pipeline (Agent 3 → Agent 4) ---
   const handleReassess = async () => {
-    if (!jobId || confirmedDocs.length === 0 || !grants) return;
+    if (!jobId) return;
 
     setIsReassessing(true);
+    setIsPipelinePaused(false);
+    setGrants(null);
+    setReadiness(null);
+    setDraftSections([]);
     setPipelineError(null);
-    setAgentLogs(prev => [...prev, {
-      agent: 'Readiness Checker',
-      status: 'thinking',
-      message: `Re-assessing with ${confirmedDocs.length} confirmed document(s)...`,
-    }]);
 
     try {
       const response = await fetch(`http://localhost:8000/api/jobs/${jobId}/reassess`, {
@@ -227,12 +220,28 @@ export default function App({ session, onNavigate }) {
           setPipelineError(prev => prev ?? { agent: data.agent, message: data.message });
         }
 
-        if (data.status === 'done' && data.result && data.agent === 'Readiness Checker') {
-          setReadiness(Array.isArray(data.result) ? data.result : [data.result]);
-          setActiveTab('readiness');
+        if (data.status === 'done' && data.result) {
+          if (data.agent === 'Grant Finder') {
+            setGrants(data.result);
+            setActiveTab('grants');
+          } else if (data.agent === 'Readiness Checker') {
+            setReadiness(Array.isArray(data.result) ? data.result : [data.result]);
+            setActiveTab('readiness');
+          }
+        }
+
+        // Grant Writer streams sections one at a time
+        if (data.agent === 'Grant Writer' && data.status === 'section' && data.content) {
+          setDraftSections(prev => [...prev, { title: data.section || 'Section', content: data.content }]);
+          setActiveTab('draft');
         }
 
         if (data.agent === 'pipeline' && data.status === 'done') {
+          eventSource.close();
+          setIsReassessing(false);
+        }
+        // Fallback close
+        if (data.agent === 'Grant Writer' && data.status === 'done') {
           eventSource.close();
           setIsReassessing(false);
         }
@@ -241,12 +250,12 @@ export default function App({ session, onNavigate }) {
       eventSource.onerror = () => {
         eventSource.close();
         setIsReassessing(false);
-        setPipelineError(prev => prev ?? { agent: 'pipeline', message: 'Reassess connection lost.' });
+        setPipelineError(prev => prev ?? { agent: 'pipeline', message: 'Connection lost during phase 2.' });
       };
 
     } catch (error) {
       setIsReassessing(false);
-      setPipelineError({ agent: 'Readiness Checker', message: error.message });
+      setPipelineError({ agent: 'Grant Finder', message: error.message });
     }
   };
 
@@ -540,15 +549,19 @@ export default function App({ session, onNavigate }) {
             {/* TAB 1: GRANTS */}
             {activeTab === 'grants' && (
               <div className="space-y-4">
-                {isProcessing && !grants && (
+                {(isProcessing || isReassessing) && !grants && (
                   <div className="space-y-3 animate-pulse">
                     {[1,2,3].map(i => <div key={i} className="h-36 bg-zinc-100 rounded-xl" />)}
                   </div>
                 )}
-                {!isProcessing && !grants && !pipelineError && (
+                {!isProcessing && !isReassessing && !grants && !pipelineError && (
                   <div className="flex flex-col items-center justify-center text-zinc-300 mt-20 gap-3">
                     <Search className="w-10 h-10" />
-                    <p className="text-sm text-zinc-400">Fill in your profile and run the pipeline to discover grants.</p>
+                    <p className="text-sm text-zinc-400">
+                      {isPipelinePaused
+                        ? 'Confirm your documents in the checklist, then click Continue to search for grants.'
+                        : 'Fill in your profile and run the pipeline to discover grants.'}
+                    </p>
                   </div>
                 )}
                 {grants && grants.map((grant, idx) => (
@@ -598,13 +611,26 @@ export default function App({ session, onNavigate }) {
                   </div>
                 ) : (
                   <>
+                    {/* Paused call-to-action banner */}
+                    {isPipelinePaused && (
+                      <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex items-start gap-3">
+                        <div className="w-5 h-5 rounded-full bg-blue-500 flex items-center justify-center shrink-0 mt-0.5">
+                          <span className="text-white text-[10px] font-bold">2</span>
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-blue-900">Grants found — your turn!</p>
+                          <p className="text-xs text-blue-700 mt-0.5 leading-relaxed">Check off the documents you already have below, then click <strong>Continue &amp; Check Eligibility</strong> to run the eligibility check and generate your draft proposal.</p>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="bg-purple-50 border border-purple-100 rounded-xl p-4 flex items-start gap-3">
                       <ClipboardList className="w-4 h-4 text-purple-500 shrink-0 mt-0.5" />
                       <p className="text-sm text-purple-900 leading-relaxed">{docChecklist.org_summary}</p>
                     </div>
 
                     <div className="flex items-center justify-between">
-                      <p className="text-xs text-zinc-400">Check off the documents you currently have, then re-assess eligibility.</p>
+                      <p className="text-xs text-zinc-400">Check off the documents you currently have, then continue.</p>
                       {confirmedDocs.length > 0 && (
                         <span className="text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 px-2.5 py-1 rounded-full">
                           {confirmedDocs.length} confirmed
@@ -674,19 +700,35 @@ export default function App({ session, onNavigate }) {
                       </div>
                     )}
 
-                    {/* Re-assess button */}
-                    <div className="pt-2 border-t border-zinc-100">
-                      <button type="button" onClick={handleReassess}
-                        disabled={isReassessing || confirmedDocs.length === 0 || !grants || isProcessing}
-                        className="w-full bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-600 text-white font-semibold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-purple-500/20">
-                        {isReassessing
-                          ? <><Loader2 className="w-4 h-4 animate-spin" /> Re-assessing eligibility...</>
-                          : <><RefreshCw className="w-4 h-4" /> Re-assess Eligibility ({confirmedDocs.length} doc{confirmedDocs.length !== 1 ? 's' : ''} confirmed)</>
-                        }
-                      </button>
-                      {confirmedDocs.length === 0 && <p className="text-center text-[11px] text-zinc-400 mt-2">Check off the documents you have to re-assess</p>}
-                      {!grants && docChecklist && <p className="text-center text-[11px] text-zinc-400 mt-2">Waiting for grants to finish loading...</p>}
-                    </div>
+                    {/* Continue / Re-assess button */}
+                    {(() => {
+                      const requiredDocs = docChecklist.required_documents ?? [];
+                      const allRequiredConfirmed = requiredDocs.length === 0 || requiredDocs.every(d => confirmedDocs.includes(d.name));
+                      const remaining = requiredDocs.filter(d => !confirmedDocs.includes(d.name)).length;
+                      return (
+                        <div className="pt-2 border-t border-zinc-100">
+                          <button type="button" onClick={handleReassess}
+                            disabled={isReassessing || isProcessing || !allRequiredConfirmed}
+                            className="w-full bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-600 text-white font-semibold py-3 rounded-xl flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-purple-500/20">
+                            {isReassessing
+                              ? <><Loader2 className="w-4 h-4 animate-spin" /> Running eligibility check...</>
+                              : <><RefreshCw className="w-4 h-4" /> Continue &amp; Check Eligibility</>
+                            }
+                          </button>
+                          {isReassessing && (
+                            <div className="mt-2 w-full bg-purple-100 rounded-full h-1.5 overflow-hidden">
+                              <div className="h-full bg-purple-500 rounded-full"
+                                style={{ width: '40%', animation: 'indeterminate 1.4s ease-in-out infinite' }} />
+                            </div>
+                          )}
+                          {!allRequiredConfirmed && !isReassessing && (
+                            <p className="text-center text-[11px] text-amber-600 mt-2 font-medium">
+                              {remaining} required document{remaining !== 1 ? 's' : ''} still need{remaining === 1 ? 's' : ''} to be checked off
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
               </div>
