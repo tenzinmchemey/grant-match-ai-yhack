@@ -10,8 +10,10 @@ Job lifecycle:
 import asyncio
 import json
 import uuid
-from models import SSEEvent
-from agents import agent1_parser, agent2_finder, agent3_readiness, agent4_writer
+from models import SSEEvent, UserProfile, GrantObject
+from agents.profile_parser import parse_profile
+from agents.grant_finder import find_grants
+from agents import agent3_readiness, agent4_writer
 
 # In-memory store — sufficient for hackathon; replace with Redis for production
 job_store: dict[str, asyncio.Queue] = {}
@@ -32,11 +34,13 @@ async def run_pipeline(job_id: str, user_text: str) -> None:
         await _emit(job_id, event)
 
     try:
-        # Agent 1 — parse user text into structured profile
-        profile = await agent1_parser.run(user_text, emit)
+        # Agent 1 — parse user text into structured profile (Aadi's implementation)
+        profile_dict = parse_profile(user_text, emit)
+        profile = UserProfile(**profile_dict)
 
-        # Agent 2 — find matching grants from database
-        grants = await agent2_finder.run(profile, emit)
+        # Agent 2 — find matching grants (Aadi's implementation)
+        grants_dicts = find_grants(profile_dict, emit)
+        grants = [GrantObject(**g) for g in grants_dicts]
 
         if not grants:
             await emit(SSEEvent(
