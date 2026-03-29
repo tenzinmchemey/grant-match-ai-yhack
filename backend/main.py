@@ -8,7 +8,7 @@ import json
 import os
 
 import orchestrator
-from models import MatchRequest, MatchResponse
+from models import MatchResponse
 
 load_dotenv()
 
@@ -16,7 +16,8 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["*"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -31,8 +32,13 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 
+
 class UserRequest(BaseModel):
     message: str
+
+# Frontend sends "description" — match what the frontend developer set up
+class MatchRequest(BaseModel):
+    description: str
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
@@ -48,10 +54,10 @@ def read_root():
 async def start_pipeline(request: MatchRequest, background_tasks: BackgroundTasks):
     """
     Accepts user's project description, kicks off the 4-agent pipeline,
-    and returns a job_id to poll for SSE events.
+    and returns a job_id to connect to /api/stream/{job_id}.
     """
     job_id = orchestrator.create_job()
-    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.message)
+    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.description)
     return MatchResponse(job_id=job_id)
 
 
