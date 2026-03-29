@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { supabase } from './supabaseClient';
+import { Sparkles, Mail, Lock, Loader2, AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 
 export default function AuthPage() {
   const [mode, setMode] = useState('login'); // 'login' | 'signup'
@@ -44,208 +45,118 @@ export default function AuthPage() {
   };
 
   return (
-    <div style={styles.container}>
-      <div style={styles.card}>
-        {/* Logo / Title */}
-        <div style={styles.header}>
-          <span style={styles.logo}>✦</span>
-          <h1 style={styles.title}>GrantMatch</h1>
-          <p style={styles.subtitle}>
-            {mode === 'login' ? 'Sign in to your account' : 'Create a new account'}
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/30 to-zinc-100 flex items-center justify-center p-6 selection:bg-blue-200 font-sans">
+      
+      <div className="w-full max-w-md bg-white/80 backdrop-blur-md rounded-3xl border border-zinc-200/80 shadow-xl shadow-blue-500/5 overflow-hidden">
+        
+        {/* Header */}
+        <div className="px-8 pt-10 pb-6 text-center">
+          <div className="mx-auto w-12 h-12 bg-gradient-to-br from-blue-500 to-blue-700 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/20 mb-5">
+            <Sparkles className="w-6 h-6 text-white" />
+          </div>
+          <h1 className="text-2xl font-bold text-zinc-900 tracking-tight mb-1">
+            GrantMatch<span className="text-blue-600">.ai</span>
+          </h1>
+          <p className="text-sm text-zinc-500 font-medium">
+            {mode === 'login' ? 'Welcome back! Please sign in.' : 'Create your account to get started.'}
           </p>
         </div>
 
-        {/* Error / Success messages */}
-        {error && <div style={styles.error}>{error}</div>}
-        {message && <div style={styles.success}>{message}</div>}
-
-        {/* Email / Password form */}
-        <form onSubmit={handleEmailAuth} style={styles.form}>
-          <label style={styles.label}>Email</label>
-          <input
-            type="email"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            required
-            style={styles.input}
-          />
-
-          <label style={styles.label}>Password</label>
-          <input
-            type="password"
-            value={password}
-            onChange={e => setPassword(e.target.value)}
-            placeholder="••••••••"
-            required
-            style={styles.input}
-          />
-
-          {mode === 'signup' && (
-            <>
-              <label style={styles.label}>Confirm Password</label>
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={e => setConfirmPassword(e.target.value)}
-                placeholder="••••••••"
-                required
-                style={styles.input}
-              />
-            </>
+        <div className="px-8 pb-10">
+          
+          {/* Alerts */}
+          {error && (
+            <div className="mb-6 bg-red-50 border border-red-100 rounded-xl p-3 flex items-start gap-2.5 text-red-700 text-sm">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              <p className="leading-snug">{error}</p>
+            </div>
+          )}
+          {message && (
+            <div className="mb-6 bg-emerald-50 border border-emerald-100 rounded-xl p-3 flex items-start gap-2.5 text-emerald-700 text-sm">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
+              <p className="leading-snug">{message}</p>
+            </div>
           )}
 
-          <button type="submit" style={styles.submitBtn} disabled={loading}>
-            {loading ? 'Please wait…' : mode === 'login' ? 'Sign In' : 'Create Account'}
-          </button>
-        </form>
+          {/* Form */}
+          <form onSubmit={handleEmailAuth} className="space-y-4">
+            
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider ml-1">Email</label>
+              <div className="relative">
+                <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  required
+                  className="w-full pl-10 pr-4 py-3 bg-zinc-50/50 border border-zinc-200 rounded-xl text-sm placeholder-zinc-400 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+                />
+              </div>
+            </div>
 
-        {/* Toggle mode */}
-        <p style={styles.toggleText}>
-          {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
-          <button
-            onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); setMessage(''); }}
-            style={styles.toggleLink}
-          >
-            {mode === 'login' ? 'Sign up' : 'Sign in'}
-          </button>
-        </p>
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider ml-1">Password</label>
+              <div className="relative">
+                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <input
+                  type="password"
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  required
+                  className="w-full pl-10 pr-4 py-3 bg-zinc-50/50 border border-zinc-200 rounded-xl text-sm placeholder-zinc-400 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+                />
+              </div>
+            </div>
+
+            {mode === 'signup' && (
+              <div className="space-y-1.5 animate-in fade-in slide-in-from-top-2 duration-200">
+                <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider ml-1">Confirm Password</label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={e => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    required
+                    className="w-full pl-10 pr-4 py-3 bg-zinc-50/50 border border-zinc-200 rounded-xl text-sm placeholder-zinc-400 focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button 
+              type="submit" 
+              disabled={loading}
+              className="w-full mt-2 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-500 hover:to-blue-600 text-white font-semibold py-3.5 rounded-xl flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-md shadow-blue-500/20 active:scale-[0.98]"
+            >
+              {loading ? (
+                <><Loader2 className="w-4 h-4 animate-spin" /> Please wait...</>
+              ) : (
+                <>{mode === 'login' ? 'Sign In' : 'Create Account'} <ArrowRight className="w-4 h-4" /></>
+              )}
+            </button>
+          </form>
+
+          {/* Toggle */}
+          <div className="mt-8 text-center">
+            <p className="text-sm text-zinc-500">
+              {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+              <button
+                type="button"
+                onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); setMessage(''); }}
+                className="font-bold text-blue-600 hover:text-blue-700 hover:underline underline-offset-4 transition-all"
+              >
+                {mode === 'login' ? 'Sign up' : 'Sign in'}
+              </button>
+            </p>
+          </div>
+
+        </div>
       </div>
     </div>
   );
 }
-
-const styles = {
-  container: {
-    minHeight: '100vh',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    background: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)',
-    padding: '1rem',
-  },
-  card: {
-    background: '#fff',
-    borderRadius: '1rem',
-    boxShadow: '0 20px 40px rgba(0,0,0,0.1)',
-    padding: '2.5rem 2rem',
-    width: '100%',
-    maxWidth: '400px',
-  },
-  header: {
-    textAlign: 'center',
-    marginBottom: '1.75rem',
-  },
-  logo: {
-    fontSize: '2rem',
-    color: '#aa3bff',
-  },
-  title: {
-    fontSize: '1.5rem',
-    fontWeight: '700',
-    color: '#08060d',
-    margin: '0.25rem 0 0.25rem',
-  },
-  subtitle: {
-    fontSize: '0.9rem',
-    color: '#6b6375',
-    margin: 0,
-  },
-  error: {
-    background: '#fff0f0',
-    border: '1px solid #fecaca',
-    color: '#dc2626',
-    borderRadius: '0.5rem',
-    padding: '0.6rem 0.85rem',
-    fontSize: '0.85rem',
-    marginBottom: '1rem',
-  },
-  success: {
-    background: '#f0fdf4',
-    border: '1px solid #bbf7d0',
-    color: '#16a34a',
-    borderRadius: '0.5rem',
-    padding: '0.6rem 0.85rem',
-    fontSize: '0.85rem',
-    marginBottom: '1rem',
-  },
-  googleBtn: {
-    width: '100%',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '0.65rem 1rem',
-    border: '1px solid #e5e4e7',
-    borderRadius: '0.5rem',
-    background: '#fff',
-    cursor: 'pointer',
-    fontSize: '0.9rem',
-    fontWeight: '500',
-    color: '#08060d',
-    transition: 'background 0.15s',
-  },
-  divider: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '0.75rem',
-    margin: '1.25rem 0',
-  },
-  dividerLine: {
-    flex: 1,
-    height: '1px',
-    background: '#e5e4e7',
-  },
-  dividerText: {
-    fontSize: '0.8rem',
-    color: '#6b6375',
-  },
-  form: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '0.5rem',
-  },
-  label: {
-    fontSize: '0.85rem',
-    fontWeight: '500',
-    color: '#08060d',
-    marginBottom: '0.1rem',
-  },
-  input: {
-    padding: '0.6rem 0.85rem',
-    border: '1px solid #e5e4e7',
-    borderRadius: '0.5rem',
-    fontSize: '0.9rem',
-    outline: 'none',
-    marginBottom: '0.5rem',
-    width: '100%',
-    boxSizing: 'border-box',
-  },
-  submitBtn: {
-    marginTop: '0.5rem',
-    padding: '0.7rem',
-    background: '#aa3bff',
-    color: '#fff',
-    border: 'none',
-    borderRadius: '0.5rem',
-    fontSize: '0.95rem',
-    fontWeight: '600',
-    cursor: 'pointer',
-    transition: 'opacity 0.15s',
-  },
-  toggleText: {
-    textAlign: 'center',
-    fontSize: '0.85rem',
-    color: '#6b6375',
-    marginTop: '1.25rem',
-    marginBottom: 0,
-  },
-  toggleLink: {
-    background: 'none',
-    border: 'none',
-    color: '#aa3bff',
-    cursor: 'pointer',
-    fontWeight: '600',
-    fontSize: '0.85rem',
-    padding: 0,
-  },
-};
