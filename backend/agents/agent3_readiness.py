@@ -2,8 +2,8 @@
 Agent 3: Readiness / Eligibility Checker
 Owner: Tenzin
 
-Input:  UserProfile + GrantObject (top match from Agent 2)
-Output: ReadinessResult
+Input:  UserProfile + list[GrantObject] (all matches from Agent 2)
+Output: list[ReadinessResult] — one per grant, in same order as input
 
 Uses K2-Think-v2 — reasoning model suits eligibility analysis.
 """
@@ -70,55 +70,73 @@ Output ONLY a valid JSON object matching this exact schema — no explanation, n
 }}"""
 
 
-async def run(profile: UserProfile, grant: GrantObject, emit: Callable) -> ReadinessResult:
+async def _check_one(profile: UserProfile, grant: GrantObject, emit: Callable, index: int, total: int) -> ReadinessResult | None:
     await emit(SSEEvent(
         agent="Readiness Checker",
         status="thinking",
-        message=f"Reviewing eligibility for {grant.name}...",
+        message=f"Checking eligibility for grant {index + 1}/{total}: {grant.name}...",
     ))
 
     prompt = _build_prompt(profile, grant)
     raw = await call_k2(prompt)
 
-    # Parse JSON — retry once with stricter instruction if malformed
     result = _parse_result(raw)
     if result is None:
-        await emit(SSEEvent(
-            agent="Readiness Checker",
-            status="thinking",
-            message="Retrying with stricter output format...",
-        ))
         raw = await call_k2(prompt + "\n\nCRITICAL: output only raw JSON, no other text.")
         result = _parse_result(raw)
 
     if result is None:
-        raise ValueError(f"Agent 3 failed to produce valid JSON after retry. Raw output: {raw[:300]}")
+        await emit(SSEEvent(
+            agent="Readiness Checker",
+            status="thinking",
+            message=f"Could not parse result for {grant.name} — skipping.",
+        ))
+        return None
 
     await emit(SSEEvent(
         agent="Readiness Checker",
         status="thinking",
-        message=f"Eligibility: {result.eligibility.replace('_', ' ').title()} | Readiness score: {result.readiness_score}/100",
-    ))
-
-    if result.hard_blockers:
-        await emit(SSEEvent(
-            agent="Readiness Checker",
-            status="thinking",
-            message=f"Found {len(result.hard_blockers)} hard blocker(s): {'; '.join(result.hard_blockers[:2])}",
-        ))
-
-    await emit(SSEEvent(
-        agent="Readiness Checker",
-        status="done",
-        result=result.model_dump(),
+        message=f"{grant.name}: {result.eligibility.replace('_', ' ').title()} | Score: {result.readiness_score}/100",
     ))
 
     return result
 
 
+async def run(profile: UserProfile, grants: list[GrantObject], emit: Callable) -> list[ReadinessResult]:
+    total = len(grants)
+
+    await emit(SSEEvent(
+        agent="Readiness Checker",
+        status="thinking",
+        message=f"Checking eligibility for {total} grant(s)...",
+    ))
+
+    results: list[ReadinessResult] = []
+    for i, grant in enumerate(grants):
+        result = await _check_one(profile, grant, emit, i, total)
+        if result is not None:
+            results.append(result)
+
+    eligible_count = sum(1 for r in results if r.eligibility == "likely_eligible")
+    maybe_count = sum(1 for r in results if r.eligibility == "maybe")
+
+    await emit(SSEEvent(
+        agent="Readiness Checker",
+        status="thinking",
+        message=f"Done — {eligible_count} likely eligible, {maybe_count} maybe, {total - eligible_count - maybe_count} not eligible",
+    ))
+
+    await emit(SSEEvent(
+        agent="Readiness Checker",
+        status="done",
+        result=[r.model_dump() for r in results],
+    ))
+
+    return results
+
+
 def _parse_result(raw: str) -> ReadinessResult | None:
     try:
-        # Strip markdown fences if model ignored instructions
         text = raw.strip()
         if text.startswith("```"):
             text = text.split("```")[1]

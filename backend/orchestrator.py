@@ -46,13 +46,21 @@ async def run_pipeline(job_id: str, user_text: str) -> None:
             ))
             return
 
+        # Agent 3 — check readiness and eligibility for all matched grants
+        readiness_results = await agent3_readiness.run(profile, grants, emit)
+
+        if not readiness_results:
+            await emit(SSEEvent(
+                agent="Readiness Checker",
+                status="error",
+                message="Could not determine eligibility for any grants.",
+            ))
+            return
+
+        # Agent 4 — draft application for the top grant
         top_grant = grants[0]
-
-        # Agent 3 — check readiness and eligibility
-        readiness = await agent3_readiness.run(profile, top_grant, emit)
-
-        # Agent 4 — draft the grant application
-        await agent4_writer.run(profile, top_grant, readiness, emit)
+        top_readiness = readiness_results[0]
+        await agent4_writer.run(profile, top_grant, top_readiness, emit)
 
     except Exception as e:
         # Emit the error over SSE so frontend gets a clean termination, never hangs
