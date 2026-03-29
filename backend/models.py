@@ -64,7 +64,14 @@ class SSEEvent(BaseModel):
 # ── API layer ─────────────────────────────────────────────────────────────────
 
 class MatchRequest(BaseModel):
-    message: str
+    description: str
+    user_id: str
 
 class MatchResponse(BaseModel):
     job_id: str
+
+class ReassessRequest(BaseModel):
+    confirmed_documents: list[str]   # names of documents user confirmed they have
+
+class ReassessResponse(BaseModel):
+    reassess_job_id: str             # connect to /api/stream/{reassess_job_id} for results

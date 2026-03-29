@@ -8,7 +8,7 @@ import json
 import os
 
 import orchestrator
-from models import MatchResponse
+from models import MatchResponse, ReassessRequest, ReassessResponse
 
 load_dotenv()
 
@@ -36,9 +36,10 @@ GEMINI_API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMI
 class UserRequest(BaseModel):
     message: str
 
-# Frontend sends "description" — match what the frontend developer set up
+# Frontend sends "description" and "user_id"
 class MatchRequest(BaseModel):
     description: str
+    user_id: str
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
@@ -57,8 +58,27 @@ async def start_pipeline(request: MatchRequest, background_tasks: BackgroundTask
     and returns a job_id to connect to /api/stream/{job_id}.
     """
     job_id = orchestrator.create_job()
-    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.description)
+    background_tasks.add_task(orchestrator.run_pipeline, job_id, request.description, request.user_id)
     return MatchResponse(job_id=job_id)
+
+
+@app.post("/api/jobs/{job_id}/reassess", response_model=ReassessResponse)
+async def reassess_pipeline(job_id: str, request: ReassessRequest, background_tasks: BackgroundTasks):
+    """
+    Re-run Agent 3 (readiness check) for a completed pipeline job with an updated
+    list of documents the user has confirmed they have. Connect to
+    /api/stream/{reassess_job_id} for the SSE results stream.
+    """
+    if job_id not in orchestrator.job_results:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not orchestrator.job_results[job_id].get("profile_dict"):
+        raise HTTPException(status_code=409, detail="Phase 1 has not completed yet")
+
+    reassess_id = orchestrator.create_reassess_job()
+    background_tasks.add_task(
+        orchestrator.run_reassessment, reassess_id, job_id, request.confirmed_documents
+    )
+    return ReassessResponse(reassess_job_id=reassess_id)
 
 
 @app.get("/api/stream/{job_id}")
