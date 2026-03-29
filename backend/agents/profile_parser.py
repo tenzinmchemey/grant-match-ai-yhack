@@ -1,13 +1,14 @@
 """
 Agent 1 — Profile Parser
 Converts freeform user text into a validated structured profile dict.
+Uses Google Gemini (google-genai SDK) for LLM extraction.
 """
 
 import json
 import os
 from typing import Callable
 
-import anthropic
+from google import genai
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -46,37 +47,29 @@ Rules:
 """
 
 
-def _call_claude(user_text: str) -> str:
-    """Call Claude and return the raw text response."""
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-    message = client.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=1024,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_text}],
+def _call_gemini(user_text: str) -> str:
+    """Call Gemini and return the raw text response."""
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=user_text,
+        config={"system_instruction": SYSTEM_PROMPT},
     )
-    return message.content[0].text.strip()
+    return response.text.strip()
 
 
 def _parse_json_response(raw: str) -> dict:
-    """
-    Safely parse JSON from Claude's response.
-    Strips accidental markdown fences if present.
-    """
+    """Safely parse JSON from Gemini's response, stripping markdown fences if present."""
     text = raw.strip()
     if text.startswith("```"):
         lines = text.splitlines()
-        # drop opening fence (```json or ```) and closing fence
         inner = [l for l in lines if not l.strip().startswith("```")]
         text = "\n".join(inner).strip()
     return json.loads(text)
 
 
 def _validate_required_fields(profile: dict) -> list[str]:
-    """
-    Return a list of human-readable error messages for any required field
-    that is null/empty. Returns empty list if all required fields are present.
-    """
+    """Return error messages for any required field that is null/empty."""
     errors: list[str] = []
 
     loc = profile.get("location") or {}
@@ -110,20 +103,19 @@ def parse_profile(user_text: str, emit: Callable) -> dict:
     emit(AGENT_NAME, "thinking", "Starting profile extraction...")
 
     try:
-        raw_response = _call_claude(user_text)
-    except anthropic.APIError as e:
-        emit(AGENT_NAME, "error", f"Claude API error: {e}")
+        raw_response = _call_gemini(user_text)
+    except Exception as e:
+        emit(AGENT_NAME, "error", f"Gemini API error: {e}")
         raise
 
-    emit(AGENT_NAME, "thinking", "Parsing structured data from Claude response...")
+    emit(AGENT_NAME, "thinking", "Parsing structured data from Gemini response...")
 
     try:
         profile = _parse_json_response(raw_response)
     except json.JSONDecodeError as e:
-        emit(AGENT_NAME, "error", f"Failed to parse Claude response as JSON: {e}")
-        raise ValueError(f"Claude returned malformed JSON: {e}") from e
+        emit(AGENT_NAME, "error", f"Failed to parse Gemini response as JSON: {e}")
+        raise ValueError(f"Gemini returned malformed JSON: {e}") from e
 
-    # Validate required fields
     errors = _validate_required_fields(profile)
     if errors:
         missing = "; ".join(errors)
@@ -133,14 +125,13 @@ def parse_profile(user_text: str, emit: Callable) -> dict:
             f"Please clarify: {missing}."
         )
 
-    # Emit what was successfully identified
     loc = profile.get("location", {})
     location_str = ", ".join(filter(None, [loc.get("city"), loc.get("state")]))
     emit(
         AGENT_NAME,
         "thinking",
         f"Identified: {profile.get('org_type')}, {location_str}, "
-        f"{profile.get('industry_tags', ['unknown focus'])[0]} focus \u2713",
+        f"{(profile.get('industry_tags') or ['unknown focus'])[0]} focus \u2713",
     )
 
     flags = profile.get("missing_flags", [])

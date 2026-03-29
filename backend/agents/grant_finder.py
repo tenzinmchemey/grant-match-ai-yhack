@@ -1,7 +1,8 @@
 """
 Agent 2 — Grant Finder
-Searches for relevant grants using Tavily, scores them with Claude,
-and falls back to a static list if live search is insufficient.
+Searches for relevant grants using Gemini with Google Search grounding,
+scores them, and falls back to a static list if live search is insufficient.
+Uses Google Gemini (google-genai SDK).
 """
 
 import json
@@ -9,9 +10,9 @@ import os
 from datetime import date
 from typing import Callable
 
-import anthropic
+from google import genai
+from google.genai import types
 from dotenv import load_dotenv
-from tavily import TavilyClient
 
 load_dotenv()
 
@@ -94,16 +95,12 @@ Rules:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _get_anthropic_client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-
-
-def _get_tavily_client() -> TavilyClient:
-    return TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+def _get_client() -> genai.Client:
+    return genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 
 def _build_search_queries(profile: dict) -> list[str]:
-    """Build 2–3 targeted Tavily queries from the profile."""
+    """Build 2–3 targeted search queries from the profile."""
     loc = profile.get("location", {})
     city = loc.get("city", "")
     state = loc.get("state", "")
@@ -120,90 +117,74 @@ def _build_search_queries(profile: dict) -> list[str]:
     return [q for q in queries if q.strip()]
 
 
-def _run_tavily_searches(queries: list[str], emit: Callable) -> list[dict]:
-    """Run Tavily searches and return combined raw results."""
-    client = _get_tavily_client()
-    all_results: list[dict] = []
+def _run_gemini_searches(queries: list[str], emit: Callable) -> str:
+    """
+    Run Gemini with Google Search grounding to find grants.
+    Returns combined text from all search queries.
+    """
+    client = _get_client()
+    combined_results: list[str] = []
 
     for i, query in enumerate(queries, start=1):
         emit(AGENT_NAME, "thinking", f"Searching ({i}/{len(queries)}): {query}")
         try:
-            response = client.search(
-                query=query,
-                search_depth="advanced",
-                max_results=5,
-                include_answer=True,
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=(
+                    f"Find real grant programs matching this search: {query}. "
+                    "List each grant with name, organization, funding amount, deadline, eligibility, and URL."
+                ),
+                config=types.GenerateContentConfig(
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                    system_instruction=EXTRACTION_SYSTEM_PROMPT,
+                ),
             )
-            results = response.get("results", [])
-            all_results.extend(results)
+            combined_results.append(response.text)
         except Exception as e:
-            emit(AGENT_NAME, "error", f"Tavily search failed for query '{query}': {e}")
+            emit(AGENT_NAME, "error", f"Search failed for query '{query}': {e}")
 
-    return all_results
+    return "\n\n---\n\n".join(combined_results)
 
 
-def _extract_grants_from_search(raw_results: list[dict], emit: Callable) -> list[dict]:
-    """Use Claude to parse raw Tavily results into structured grant objects."""
-    if not raw_results:
+def _extract_grants_from_text(search_text: str, emit: Callable) -> list[dict]:
+    """Use Gemini to parse search result text into structured grant objects."""
+    if not search_text.strip():
         return []
 
-    # Condense results into a single text blob for Claude
-    snippets = []
-    for r in raw_results:
-        title = r.get("title", "")
-        url = r.get("url", "")
-        content = r.get("content", "")
-        snippets.append(f"Title: {title}\nURL: {url}\nContent: {content}\n")
-
-    combined_text = "\n---\n".join(snippets)
-
-    client = _get_anthropic_client()
     emit(AGENT_NAME, "thinking", "Extracting structured grant data from search results...")
-
-    message = client.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=4096,
-        system=EXTRACTION_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": combined_text}],
-    )
-    raw_response = message.content[0].text.strip()
+    client = _get_client()
 
     try:
-        grants = _parse_json_array(raw_response)
-    except json.JSONDecodeError as e:
-        emit(AGENT_NAME, "error", f"Failed to parse extracted grants JSON: {e}")
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=search_text,
+            config={"system_instruction": EXTRACTION_SYSTEM_PROMPT},
+        )
+        return _parse_json_array(response.text.strip())
+    except (Exception, json.JSONDecodeError) as e:
+        emit(AGENT_NAME, "error", f"Failed to extract grants from search text: {e}")
         return []
-
-    return grants
 
 
 def _score_grants(profile: dict, grants: list[dict], emit: Callable) -> list[dict]:
-    """Use Claude to score and rank grants against the profile."""
+    """Use Gemini to score and rank grants against the profile."""
     emit(AGENT_NAME, "thinking", f"Scoring {len(grants)} grants against your profile...")
 
     today = date.today().isoformat()
-    payload = {
-        "today": today,
-        "profile": profile,
-        "grants": grants,
-    }
+    payload = {"today": today, "profile": profile, "grants": grants}
 
-    client = _get_anthropic_client()
-    message = client.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=4096,
-        system=SCORING_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": json.dumps(payload)}],
-    )
-    raw_response = message.content[0].text.strip()
-
+    client = _get_client()
     try:
-        scored = _parse_json_array(raw_response)
-    except json.JSONDecodeError as e:
-        emit(AGENT_NAME, "error", f"Failed to parse scored grants JSON: {e}")
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=json.dumps(payload),
+            config={"system_instruction": SCORING_SYSTEM_PROMPT},
+        )
+        scored = _parse_json_array(response.text.strip())
+    except (Exception, json.JSONDecodeError) as e:
+        emit(AGENT_NAME, "error", f"Failed to score grants: {e}")
         return []
 
-    # Filter low-scoring and sort descending
     filtered = [g for g in scored if g.get("fit_score", 0) >= MIN_FIT_SCORE]
     filtered.sort(key=lambda g: g.get("fit_score", 0), reverse=True)
     return filtered[:TOP_N]
@@ -217,7 +198,7 @@ def _load_fallback_grants() -> list[dict]:
 
 
 def _parse_json_array(raw: str) -> list:
-    """Safely parse a JSON array from Claude's response, stripping markdown fences."""
+    """Safely parse a JSON array, stripping markdown fences if present."""
     text = raw.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -248,20 +229,12 @@ def find_grants(profile: dict, emit: Callable) -> list[dict]:
     live_grants: list[dict] = []
     used_fallback = False
 
-    # --- Live search ---
+    # --- Live search via Gemini + Google Search grounding ---
     try:
-        raw_results = _run_tavily_searches(queries, emit)
-        emit(
-            AGENT_NAME,
-            "thinking",
-            f"Found {len(raw_results)} raw search results. Extracting grant data...",
-        )
-        live_grants = _extract_grants_from_search(raw_results, emit)
-        emit(
-            AGENT_NAME,
-            "thinking",
-            f"Extracted {len(live_grants)} distinct grants from live search.",
-        )
+        search_text = _run_gemini_searches(queries, emit)
+        emit(AGENT_NAME, "thinking", "Processing search results...")
+        live_grants = _extract_grants_from_text(search_text, emit)
+        emit(AGENT_NAME, "thinking", f"Extracted {len(live_grants)} distinct grants from live search.")
     except Exception as e:
         emit(AGENT_NAME, "error", f"Live search pipeline failed: {e}. Switching to fallback.")
         live_grants = []
@@ -276,7 +249,6 @@ def find_grants(profile: dict, emit: Callable) -> list[dict]:
         )
         try:
             fallback = _load_fallback_grants()
-            # Merge: live first, then fallback (dedupe by name)
             existing_names = {g.get("name", "").lower() for g in live_grants}
             for g in fallback:
                 if g.get("name", "").lower() not in existing_names:
@@ -300,10 +272,6 @@ def find_grants(profile: dict, emit: Callable) -> list[dict]:
         return []
 
     source_note = " (includes fallback data)" if used_fallback else ""
-    emit(
-        AGENT_NAME,
-        "done",
-        f"Top {len(scored_grants)} matches identified{source_note} \u2713",
-    )
+    emit(AGENT_NAME, "done", f"Top {len(scored_grants)} matches identified{source_note} \u2713")
 
     return scored_grants
