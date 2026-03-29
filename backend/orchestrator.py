@@ -61,17 +61,19 @@ def _normalize_grant(raw: dict) -> dict:
         "id": _slugify(raw.get("name", "unknown")),
         "name": raw.get("name", "Unknown Grant"),
         "funder": raw.get("organization") or raw.get("funder", "Unknown"),
-        "amount_min": raw.get("amount_min") or 0,
-        "amount_max": raw.get("amount_max") or 0,
+        "amount_min": _safe_int(raw.get("amount_min")),
+        "amount_max": _safe_int(raw.get("amount_max")),
         "amount_text": _format_amount(raw.get("amount_min"), raw.get("amount_max")),
         "deadline": raw.get("deadline"),
         "url": raw.get("link") or raw.get("url", ""),
-        "grant_type": _normalize_grant_type(raw.get("funder_type") or raw.get("grant_type", "other")),
+        "grant_type": _normalize_grant_type(raw.get("funder_type") or raw.get("grant_type") or "other"),
         "org_types": raw.get("org_types") or [],
         "industry_tags": raw.get("industry_tags") or [],
         "eligible_states": raw.get("eligible_states") or [],
         "eligible_cities": raw.get("eligible_cities") or [],
-        "requirements": raw.get("eligibility_summary") or raw.get("requirements", ""),
+        "requirements": raw.get("eligibility_summary") or (
+            ", ".join(raw.get("requirements")) if isinstance(raw.get("requirements"), list) else raw.get("requirements") or ""
+        ),
         "required_documents": raw.get("requirements") if isinstance(raw.get("requirements"), list) else [],
         "c501c3_required": raw.get("c501c3_required"),
         "ein_required": raw.get("ein_required"),
@@ -95,11 +97,11 @@ def _normalize_profile(raw: dict) -> dict:
     return {
         "project_name": raw.get("project_name") or "Unnamed Project",
         "org_type": raw.get("org_type") or "nonprofit",
-        "org_stage": org_stage_map.get(raw.get("org_stage", ""), raw.get("org_stage", "pre-launch")),
+        "org_stage": org_stage_map.get(raw.get("org_stage") or "", (raw.get("org_stage") or "pre-launch")),
         "location": raw.get("location") or {},
         "mission": raw.get("mission") or "",
         "industry_tags": raw.get("industry_tags") or [],
-        "funding_goal": float(raw.get("funding_goal") or 0),
+        "funding_goal": _safe_float(raw.get("funding_goal")),
         "certifications": raw.get("certifications") or [],
         "missing_flags": raw.get("missing_flags") or [],
     }
@@ -109,7 +111,30 @@ def _slugify(name: str) -> str:
     return name.lower().replace(" ", "-").replace("/", "-")[:50]
 
 
+def _safe_int(val) -> int:
+    if not val:
+        return 0
+    try:
+        return int(str(val).replace("$", "").replace(",", "").strip())
+    except (ValueError, TypeError):
+        return 0
+
+
+def _safe_float(val) -> float:
+    if not val:
+        return 0.0
+    try:
+        return float(str(val).replace("$", "").replace(",", "").strip())
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def _format_amount(mn, mx) -> str:
+    try:
+        mn = _safe_int(mn) or None
+        mx = _safe_int(mx) or None
+    except Exception:
+        mn = mx = None
     if mn and mx:
         return f"${mn:,}–${mx:,}"
     if mx:
@@ -119,7 +144,9 @@ def _format_amount(mn, mx) -> str:
     return "Amount not specified"
 
 
-def _normalize_grant_type(raw: str) -> str:
+def _normalize_grant_type(raw) -> str:
+    if not raw:
+        return "local_foundation"
     mapping = {
         "local_foundation": "local_foundation",
         "state_foundation": "state",
@@ -129,7 +156,7 @@ def _normalize_grant_type(raw: str) -> str:
         "corporate": "corporate",
         "regional_foundation": "local_foundation",
     }
-    return mapping.get(raw.lower(), "local_foundation")
+    return mapping.get(str(raw).lower(), "local_foundation")
 
 
 async def run_pipeline(job_id: str, user_text: str) -> None:

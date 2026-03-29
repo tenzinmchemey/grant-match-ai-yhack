@@ -1,3 +1,4 @@
+from __future__ import annotations
 from pydantic import BaseModel
 
 
@@ -22,8 +23,8 @@ class GrantObject(BaseModel):
     amount_min: int
     amount_max: int
     amount_text: str                 # human-readable e.g. "$2,000–$10,000"
-    deadline: str                    # "YYYY-MM-DD"
-    url: str
+    deadline: str | None = None      # "YYYY-MM-DD"
+    url: str | None = None
     grant_type: str                  # "local_foundation" | "federal" | "state" | "corporate"
     org_types: list[str]
     industry_tags: list[str]

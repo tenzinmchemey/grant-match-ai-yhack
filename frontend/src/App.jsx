@@ -57,7 +57,7 @@ export default function App() {
           if (data.agent === 'Grant Finder') {
             setGrants(data.result);
           } else if (data.agent === 'Readiness Checker') {
-            setReadiness(data.result);
+            setReadiness(Array.isArray(data.result) ? data.result[0] : data.result);
             setActiveTab('readiness'); // Auto-switch to show them the blockers
           } else if (data.agent === 'Grant Writer') {
             setDraftSections((prev) => [...prev, data.result]);
@@ -218,7 +218,7 @@ export default function App() {
                     <div className="flex justify-between items-start gap-4 mb-4">
                       <div>
                         <h3 className="font-bold text-lg text-zinc-900 group-hover:text-blue-700 transition-colors">{grant.name}</h3>
-                        <p className="text-zinc-500 text-sm mt-1">{grant.funder} • <span className="capitalize">{grant.type}</span></p>
+                        <p className="text-zinc-500 text-sm mt-1">{grant.funder} • <span className="capitalize">{grant.grant_type}</span></p>
                       </div>
                       <div className="flex flex-col items-end">
                         <span className="bg-emerald-50 text-emerald-700 text-sm font-bold px-3 py-1 rounded-full ring-1 ring-emerald-200 shadow-sm">
@@ -228,7 +228,7 @@ export default function App() {
                     </div>
                     
                     <div className="grid grid-cols-2 gap-4 mb-4 p-4 bg-zinc-50 rounded-lg border border-zinc-100">
-                      <div><p className="text-xs text-zinc-500 uppercase tracking-wider font-semibold">Amount</p><p className="font-medium text-zinc-900">{grant.amount}</p></div>
+                      <div><p className="text-xs text-zinc-500 uppercase tracking-wider font-semibold">Amount</p><p className="font-medium text-zinc-900">{grant.amount_text}</p></div>
                       <div><p className="text-xs text-zinc-500 uppercase tracking-wider font-semibold">Deadline</p><p className="font-medium text-zinc-900">{grant.deadline}</p></div>
                     </div>
                     
@@ -272,13 +272,13 @@ export default function App() {
                     </div>
 
                     {/* Blockers */}
-                    {readiness.blockers?.length > 0 && (
+                    {readiness.hard_blockers?.length > 0 && (
                       <div>
                         <h3 className="font-bold text-zinc-900 mb-4 flex items-center gap-2">
                           <AlertTriangle className="w-5 h-5 text-amber-500" /> Critical Blockers
                         </h3>
                         <div className="space-y-3">
-                          {readiness.blockers.map((blocker, idx) => (
+                          {readiness.hard_blockers.map((blocker, idx) => (
                             <div key={idx} className="flex gap-3 text-sm bg-amber-50/50 text-amber-900 p-4 rounded-xl border border-amber-200 shadow-sm">
                               <div className="w-2 h-2 rounded-full bg-amber-500 mt-1.5 shrink-0" />
                               <p className="leading-relaxed">{blocker}</p>
