@@ -210,17 +210,6 @@ python smoke_test.py --http
 
 ---
 
-## Team
-
-| Name | Role |
-|---|---|
-| **Brandon** | Full Stack (primarily frontend) |
-| **Aurial** | Database & Full Stack (primarily backend) |
-| **Aadi** | Agents 1 & 2 — Profile Parser, Grant Finder |
-| **Tenzin** | Agents 3 & 4 — Readiness Checker, Grant Writer |
-
----
-
 ## Acknowledgements
 
 - [MBZUAI](https://mbzuai.ac.ae/) for the K2-Think-v2 reasoning model
